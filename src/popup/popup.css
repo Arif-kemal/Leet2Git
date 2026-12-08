@@ -1,0 +1,19 @@
+body {
+  box-sizing: border-box;
+  width: 18rem;
+  margin: 0;
+  padding: 1rem;
+  background-color: #f8fafc;
+  color: #1f2937;
+  font: 0.875rem/1.5 system-ui, sans-serif;
+}
+
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.25rem;
+}
+
+p {
+  margin: 0;
+  color: #475569;
+}
