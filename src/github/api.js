@@ -1,7 +1,7 @@
 const githubApiUrl="https://api.github.com";
 const githubApiVersion="2026-03-10";
 
-export async function githubRequest(path,{method="GET",headers,body}={}){
+export async function githubRequest(path,{method="GET",headers,body,cache,signal}={}){
     if(typeof path!=="string" || !/^\/(?![\\/])/.test(path) || /[\t\r\n]/.test(path)){
         throw new TypeError("GitHub API path must start with a single slash.");
     }
@@ -20,7 +20,7 @@ export async function githubRequest(path,{method="GET",headers,body}={}){
         requestHeaders.set("X-GitHub-Api-Version",githubApiVersion);
     }
 
-    const request=new Request(`${githubApiUrl}${path}`,{method,headers:requestHeaders,body});
+    const request=new Request(`${githubApiUrl}${path}`,{method,headers:requestHeaders,body,cache,signal});
     let response;
     try{
         response=await fetch(request);

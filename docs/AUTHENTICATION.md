@@ -1,0 +1,56 @@
+# Local GitHub authentication
+
+Use Chrome 116 or later and Node.js 24 or later. The backend listens on `127.0.0.1:43127` and uses the Client ID and Client Secret for the Leet2Git Sync GitHub App.
+
+## Start the backend
+
+Create a private environment file outside the checkout and extension directory.
+
+```bash
+mkdir -p "$HOME/.config/leet2git"
+chmod 700 "$HOME/.config/leet2git"
+(umask 077 && touch "$HOME/.config/leet2git/auth.env")
+chmod 600 "$HOME/.config/leet2git/auth.env"
+```
+
+Fill in the two App values privately in `auth.env`. Use this origin and callback for the registered unpacked extension ID.
+
+```dotenv
+LEET2GIT_GITHUB_CLIENT_ID=<GitHub-App-client-ID>
+LEET2GIT_GITHUB_CLIENT_SECRET=<GitHub-App-client-secret>
+LEET2GIT_EXTENSION_ORIGIN=chrome-extension://hamhceamabkgdojnmceepkgndakhehkg
+LEET2GIT_REDIRECT_URI=https://hamhceamabkgdojnmceepkgndakhehkg.chromiumapp.org/github
+```
+
+From the repository root, start the backend in the foreground. Stop it with Ctrl+C when finished.
+
+```bash
+node --env-file="$HOME/.config/leet2git/auth.env" dev/auth-server.mjs
+```
+
+The authorization request uses `offline_access` to ask for an expiring GitHub App user token. The local backend requires an expiry in GitHub's response and discards the refresh token. Keep the environment file private and outside any extension package. [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+
+## Test in Chrome
+
+1. Open `chrome://extensions`, enable **Developer mode**, and use **Load unpacked** to select the repository root. Use **Reload** if this checkout is already loaded.
+2. Compare the displayed extension ID with `hamhceamabkgdojnmceepkgndakhehkg`. If it differs, use the unpacked installation with the registered ID or register the new exact `https://<id>.chromiumapp.org/github` callback for the development App, then update both backend settings.
+3. Open the popup, choose **Connect GitHub**, and cancel the GitHub window. Reopen the popup if Chrome closed it when showing the window. Verify that you can retry.
+4. Choose **Connect GitHub** again and authorize Leet2Git Sync on GitHub as the maintainer. Reopen the popup and verify that it shows **GitHub connected as** followed by your GitHub username. The extension verifies identity with `GET /user`. Use `Arif-kemal/Leet2Git-Test` as the only repository in any related manual testing.
+5. Close the popup and any worker DevTools, let the worker go idle, and reopen the popup. Confirm that the username survives worker suspension. Then choose **Disconnect locally** and confirm that the popup stays disconnected after reopening. A Chrome restart also clears the session.
+6. Stop the local backend and try **Connect GitHub**. Verify that the popup points you to the backend. Restart it and retry.
+
+**Disconnect locally** clears this browser's Leet2Git session. GitHub manages revocation separately under **Settings → Applications → Authorized GitHub Apps**. [GitHub guidance on reviewing authorized Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps)
+
+## Run automated tests
+
+The Node.js suite mocks network requests and the Chrome APIs used by the service worker.
+
+```bash
+node --test --test-isolation=none tests/*.test.mjs
+```
+
+## Before distribution
+
+The `http://127.0.0.1/*` manifest permission is for local development. The backend checks its exact host and port, the configured Chrome origin, the callback URI, and a five-minute, single-use state and PKCE challenge before exchanging a code. Keep the development server and environment file out of the distributable extension.
+
+A production release needs a production token exchange design, secure refresh-token rotation and restart recovery, and server-side revocation. Replace the development loopback permission for that release.

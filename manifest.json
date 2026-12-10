@@ -2,10 +2,14 @@
   "manifest_version": 3,
   "name": "Leet2Git",
   "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["identity", "storage"],
+  "host_permissions": ["https://api.github.com/*", "http://127.0.0.1/*"],
   "action": {
     "default_popup": "src/popup/popup.html"
   },
   "background": {
-    "service_worker": "src/background/service-worker.js"
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
   }
 }
