@@ -4,7 +4,9 @@ Leet2Git is a free, open-source, ad-free browser extension project for syncing L
 
 ## Development status
 
-The extension is in the planning stage. The repository currently contains project documentation and basic repository setup. Automated LeetCode integration is pending clarification of what the platform permits.
+The project has a Manifest V3 scaffold with a basic popup and a background service worker entry point. Automated LeetCode integration is pending clarification of what the platform permits.
+
+See the [development roadmap](docs/ROADMAP.md) for future synchronization work.
 
 ## Planned features
 

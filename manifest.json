@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Leet2Git",
+  "version": "0.1.0",
+  "action": {
+    "default_popup": "src/popup/popup.html"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  }
+}
