@@ -12,6 +12,17 @@
       <p id="github-status" role="status">Checking GitHub connection…</p>
       <p id="github-error" role="alert" hidden></p>
       <button id="github-connect" type="button" disabled>Connect GitHub</button>
+      <section id="github-repositories" aria-label="GitHub repositories" hidden>
+        <p id="github-selected-repository"></p>
+        <p id="github-repository-status" role="status"></p>
+        <label id="github-repository-picker" hidden>
+          Available repositories
+          <select id="github-repository"></select>
+        </label>
+        <button id="github-select-repository" type="button" hidden>Select repository</button>
+        <button id="github-refresh-repositories" type="button">Refresh repositories</button>
+        <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
+      </section>
       <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
     </main>
   </body>

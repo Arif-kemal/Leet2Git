@@ -27,3 +27,24 @@ button {
   margin-top: 0.625rem;
   font: inherit;
 }
+
+#github-repositories {
+  margin-top: 0.75rem;
+}
+
+#github-selected-repository {
+  overflow-wrap: anywhere;
+}
+
+#github-repository-status:not(:empty),
+#github-repository-picker:not([hidden]),
+#github-repositories a {
+  display: block;
+  margin-top: 0.375rem;
+}
+
+#github-repository {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+}

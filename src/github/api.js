@@ -1,7 +1,7 @@
-const githubApiUrl="https://api.github.com";
+export const githubApiUrl="https://api.github.com";
 const githubApiVersion="2026-03-10";
 
-export async function githubRequest(path,{method="GET",headers,body,cache,signal}={}){
+export async function githubRequest(path,{method="GET",headers,body,cache,signal,includeHeaders=false}={}){
     if(typeof path!=="string" || !/^\/(?![\\/])/.test(path) || /[\t\r\n]/.test(path)){
         throw new TypeError("GitHub API path must start with a single slash.");
     }
@@ -41,14 +41,15 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
     }catch{
         throw new Error("Network error while reading the GitHub API response.");
     }
-    if(responseBody===""){
-        return null;
+    let data=null;
+    if(responseBody!==""){
+        try{
+            data=JSON.parse(responseBody);
+        }catch{
+            throw new Error("GitHub API response contained invalid JSON.");
+        }
     }
-    try{
-        return JSON.parse(responseBody);
-    }catch{
-        throw new Error("GitHub API response contained invalid JSON.");
-    }
+    return includeHeaders?{data,headers:response.headers}:data;
 }
 
 export async function getRepository(owner,repo){

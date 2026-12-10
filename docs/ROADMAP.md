@@ -14,3 +14,7 @@ Future synchronization work follows the existing submission rules, caching and p
 - List repositories the connected user can write to and let them select an existing public or private repository.
 - Let users create a public or private repository from Leet2Git. Suggest `Leet2Git` as the repository name and allow a custom name.
 - Remember the selected repository locally for future synchronizations.
+
+## Release checklist
+
+- After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).

@@ -41,6 +41,15 @@ The authorization request uses `offline_access` to ask for an expiring GitHub Ap
 
 **Disconnect locally** clears this browser's Leet2Git session. GitHub manages revocation separately under **Settings → Applications → Authorized GitHub Apps**. [GitHub guidance on reviewing authorized Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps)
 
+## Test repository selection in Chrome
+
+1. Reload the unpacked extension and connect GitHub. In the development App installation settings, limit Leet2Git Sync to `Arif-kemal/Leet2Git-Test` for the manual test and confirm the installation has Contents read and write access.
+2. In the popup, choose **Refresh repositories**. Confirm `Arif-kemal/Leet2Git-Test` appears with the `private` label. Choose it and click **Select repository**.
+3. Close and reopen the popup. Confirm the selected repository is restored. Disconnect locally, connect the same account again, and confirm the selection is still available.
+4. To test access changes, use the development installation settings to remove access to the test repository or suspend the test installation. Refresh the popup and confirm it reports that the selection is unavailable. Restore the development installation settings after testing. [GitHub App installation settings](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)
+
+Selections are saved by GitHub account ID. Future operations that use a saved selection must refresh eligibility and match the repository ID for the current account before proceeding.
+
 ## Run automated tests
 
 The Node.js suite mocks network requests and the Chrome APIs used by the service worker.
