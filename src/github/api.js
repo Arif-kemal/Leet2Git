@@ -1,2 +1,62 @@
-// This module will contain requests to the GitHub REST API.
-export {};
+const githubApiUrl="https://api.github.com";
+const githubApiVersion="2026-03-10";
+
+export async function githubRequest(path,{method="GET",headers,body}={}){
+    if(typeof path!=="string" || !/^\/(?![\\/])/.test(path) || /[\t\r\n]/.test(path)){
+        throw new TypeError("GitHub API path must start with a single slash.");
+    }
+
+    let requestHeaders;
+    try{
+        requestHeaders=new Headers(headers);
+    }catch{
+        //keep invalid header values out of the error message
+        throw new TypeError("GitHub API request headers are invalid.");
+    }
+    if(!requestHeaders.has("Accept")){
+        requestHeaders.set("Accept","application/vnd.github+json");
+    }
+    if(!requestHeaders.has("X-GitHub-Api-Version")){
+        requestHeaders.set("X-GitHub-Api-Version",githubApiVersion);
+    }
+
+    const request=new Request(`${githubApiUrl}${path}`,{method,headers:requestHeaders,body});
+    let response;
+    try{
+        response=await fetch(request);
+    }catch{
+        throw new Error("Network error while contacting the GitHub API.");
+    }
+    if(!response.ok){
+        //release the response stream while keeping the HTTP error if cleanup fails
+        await response.body?.cancel().catch(()=>{});
+        const error=new Error(`GitHub API request failed with HTTP ${response.status}.`);
+        error.status=response.status;
+        throw error;
+    }
+
+    let responseBody;
+    try{
+        responseBody=await response.text();
+    }catch{
+        throw new Error("Network error while reading the GitHub API response.");
+    }
+    if(responseBody===""){
+        return null;
+    }
+    try{
+        return JSON.parse(responseBody);
+    }catch{
+        throw new Error("GitHub API response contained invalid JSON.");
+    }
+}
+
+export async function getRepository(owner,repo){
+    if(typeof owner!=="string" || !owner || /[^a-z0-9_-]/i.test(owner)){
+        throw new TypeError("GitHub owner must contain only letters, numbers, hyphens, or underscores.");
+    }
+    if(typeof repo!=="string" || !repo || /[^a-z0-9._-]/i.test(repo) || repo==="." || repo===".."){
+        throw new TypeError("GitHub repository name must be valid and non-empty.");
+    }
+    return githubRequest(`/repos/${owner}/${repo}`);
+}
