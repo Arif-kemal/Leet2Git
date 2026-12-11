@@ -30,6 +30,10 @@ const sampleSyncButton=document.getElementById("github-sync-sample");
 const sampleCommitLink=document.getElementById("github-sample-commit");
 const queueSection=document.getElementById("github-sync-queue");
 const queueStatus=document.getElementById("github-queue-status");
+const queueControls=document.getElementById("github-queue-controls");
+const automaticSyncStatus=document.getElementById("github-automatic-sync-status");
+const pauseSyncButton=document.getElementById("github-toggle-sync-pause");
+const syncNowButton=document.getElementById("github-sync-now");
 const queueNotice=document.getElementById("github-queue-notice");
 const queueEntries=document.getElementById("github-queue-entries");
 const queueStateLabels=new Map([
@@ -43,18 +47,26 @@ let latestQueueRequest=0;
 let connectedUsername;
 let repositoryAccountId;
 let activeRepositoryId;
+let loadingRepositories=false;
 let creatingRepository=false;
 let readmeIndexEnabled=false;
 let savingReadmeIndex=false;
 let sampleRepository;
 let synchronizingSample=false;
-let retryingQueue=false;
+let runningQueueAction=false;
+let savingSyncPause=false;
+let queueCanControl=false;
+let queueRunning=false;
+let automaticPaused=false;
 let checkConnectionAfterWrite=false;
 let refreshBeforeCreate=false;
 
 function resetRepositoryOptions(){
     latestQueueRequest++;
     queueSection.hidden=true;
+    queueCanControl=false;
+    queueRunning=false;
+    showAutomaticSyncState(false);
     queueEntries.replaceChildren();
     activeRepositoryId=undefined;
     sampleRepository=undefined;
@@ -75,7 +87,7 @@ function updateSelectRepositoryButton(){
 }
 
 function updateRepositoryControls(busy){
-    busy ||= synchronizingSample || savingReadmeIndex || retryingQueue;
+    busy ||= synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositorySelect.disabled=busy || repositoryPicker.hidden;
     updateSelectRepositoryButton();
     refreshRepositoriesButton.disabled=busy;
@@ -83,11 +95,25 @@ function updateRepositoryControls(busy){
     readmeIndexButton.disabled=busy || !activeRepositoryId;
     sampleSubmissionSelect.disabled=busy || !sampleRepository;
     sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
-    disconnectButton.disabled=creatingRepository || synchronizingSample || savingReadmeIndex || retryingQueue;
+    disconnectButton.disabled=creatingRepository || synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
+    updateQueueControls();
+}
+
+function updateQueueControls(){
+    const unavailable=!queueCanControl || loadingRepositories || savingSyncPause;
+    pauseSyncButton.disabled=unavailable;
+    syncNowButton.disabled=unavailable || queueRunning || runningQueueAction || synchronizingSample || savingReadmeIndex;
     for(const button of queueEntries.querySelectorAll("button")){
-        button.disabled=busy;
+        button.disabled=syncNowButton.disabled;
+    }
+}
+
+function refreshConnectionAfterWrite(){
+    if(checkConnectionAfterWrite && !creatingRepository && !synchronizingSample && !savingReadmeIndex && !runningQueueAction && !savingSyncPause){
+        updateConnection("github.status");
+        return true;
     }
 }
 
@@ -118,9 +144,7 @@ async function toggleReadmeIndex(){
     }
     savingReadmeIndex=false;
     updateRepositoryControls(false);
-    if(checkConnectionAfterWrite){
-        updateConnection("github.status");
-    }
+    refreshConnectionAfterWrite();
 }
 
 function updateRepositoryPreview(){
@@ -169,12 +193,28 @@ function showSampleResult(message,commitSha){
 
 function queueResultMessage(result){
     if(result?.status==="synced"){
-        return result.indexWarning?`Synchronization completed. ${result.indexWarning}`:"Synchronization completed.";
+        const message=result.message??"Synchronization completed.";
+        return result.indexWarning?`${message} ${result.indexWarning}`:message;
     }
     if(result?.status==="unchanged"){
-        return "Nothing to update.";
+        return result.message??"Nothing to update.";
     }
     return result?.message??"";
+}
+
+function showAutomaticSyncState(paused){
+    automaticPaused=paused;
+    automaticSyncStatus.textContent=paused?"Automatic synchronization is paused.":"Automatic synchronization is on.";
+    pauseSyncButton.textContent=paused?"Resume synchronization":"Pause synchronization";
+    sampleSyncButton.textContent=paused?"Queue sample solution":"Sync sample solution";
+}
+
+function queueTime(timestamp){
+    if(!Number.isSafeInteger(timestamp)){
+        return "";
+    }
+    const date=new Date(timestamp);
+    return Number.isFinite(date.getTime())?date.toLocaleString("en",{dateStyle:"short",timeStyle:"short"}):"";
 }
 
 function showQueue(result,actionMessage){
@@ -187,10 +227,18 @@ function showQueue(result,actionMessage){
     const count=pending===1?"1 submission pending":`${pending} submissions pending`;
     const waitingMessage=connectedUsername?"Waiting for the original repository.":
         connectAction==="github.status"?"Waiting for connection.":"Waiting for GitHub authentication.";
-    queueStatus.textContent=result?.available===true?(pending?count:"Queue is empty"):"Queue status unavailable";
+    queueCanControl=result?.canControl===true && sameContext && !!activeRepositoryId &&
+        result.accountId===repositoryAccountId && result.repositoryId===activeRepositoryId;
+    queueRunning=sameContext && result?.running===true;
+    queueControls.hidden=!queueCanControl;
+    showAutomaticSyncState(queueCanControl && result.automaticPaused===true);
+    const summary=pending?count:"Queue is empty";
+    queueStatus.textContent=result?.available===true?(queueRunning && pending?`${summary} · Synchronizing…`:summary):"Queue status unavailable";
     const completedMessage=sameContext && !entries.length?queueResultMessage(result?.lastResult):"";
-    queueNotice.textContent=actionMessage || result?.waitingMessage || (!sameContext && pending?waitingMessage:"") ||
+    const notice=actionMessage || result?.waitingMessage || (!sameContext && pending?waitingMessage:"") ||
         completedMessage || result?.message || "";
+    const nextRetryAt=sameContext?queueTime(result?.nextRetryAt):"";
+    queueNotice.textContent=nextRetryAt?`GitHub rate limit reached. Next eligible retry ${nextRetryAt}.${notice?` ${notice}`:""}`:notice;
     queueNotice.hidden=!queueNotice.textContent;
     queueEntries.replaceChildren();
     for(const entry of entries){
@@ -199,28 +247,29 @@ function showQueue(result,actionMessage){
         label.textContent=entry.label;
         const detail=document.createElement("p");
         detail.textContent=queueStateLabels.get(entry.state)??"Waiting to synchronize";
-        if(Number.isSafeInteger(entry.nextAt)){
-            detail.textContent+=` · ${new Date(entry.nextAt).toLocaleString("en",{dateStyle:"short",timeStyle:"short"})}`;
+        const nextAt=queueTime(entry.nextAt);
+        if(nextAt){
+            detail.textContent+=` · ${nextAt}`;
         }
         if(entry.message){
             detail.textContent+=` · ${entry.message}`;
         }
         row.append(label,detail);
-        if(entry.canRetry===true && sampleRepository?.id===activeRepositoryId && activeRepositoryId){
+        if(entry.canRetry===true && queueCanControl){
             const button=document.createElement("button");
             const accountId=repositoryAccountId;
             const repositoryId=activeRepositoryId;
             button.type="button";
-            button.textContent="Retry sample";
+            button.textContent="Retry";
             button.setAttribute("aria-label",`Retry ${entry.label}`);
-            button.disabled=refreshRepositoriesButton.disabled;
-            button.addEventListener("click",()=>retryQueueEntry(entry.id,accountId,repositoryId));
+            button.addEventListener("click",()=>runQueueAction({type:"github.retryQueue",id:entry.id,accountId,repositoryId},button,"Requesting a retry…"));
             row.append(button);
         }
         queueEntries.append(row);
     }
     queueEntries.hidden=entries.length===0;
     queueSection.hidden=false;
+    updateQueueControls();
 }
 
 async function updateQueue(actionMessage){
@@ -236,26 +285,50 @@ async function updateQueue(actionMessage){
     }
 }
 
-async function retryQueueEntry(id,accountId,repositoryId){
-    if(refreshRepositoriesButton.disabled || accountId!==repositoryAccountId || repositoryId!==activeRepositoryId){
+async function runQueueAction(message,button,progress){
+    if(button.disabled || runningQueueAction || !queueCanControl ||
+        message.accountId!==repositoryAccountId || message.repositoryId!==activeRepositoryId){
         return;
     }
-    retryingQueue=true;
+    runningQueueAction=true;
     updateRepositoryControls(true);
-    queueNotice.textContent="Requesting a retry…";
+    queueNotice.textContent=progress;
     queueNotice.hidden=false;
     let result;
     try{
-        result=await chrome.runtime.sendMessage({type:"github.retryQueue",id,accountId,repositoryId});
+        result=await chrome.runtime.sendMessage(message);
     }catch{
         //refresh the queue to recover the latest status after a lost response
     }
-    retryingQueue=false;
+    runningQueueAction=false;
     updateRepositoryControls(false);
-    if(checkConnectionAfterWrite){
-        updateConnection("github.status");
-    }else{
-        updateQueue(queueResultMessage(result) || (result?"":"Leet2Git could not confirm the retry request."));
+    if(!refreshConnectionAfterWrite()){
+        updateQueue(queueResultMessage(result) || (result?"":"Leet2Git could not confirm the request."));
+    }
+}
+
+async function toggleSyncPause(){
+    if(pauseSyncButton.disabled){
+        return;
+    }
+    const accountId=repositoryAccountId;
+    const repositoryId=activeRepositoryId;
+    savingSyncPause=true;
+    updateRepositoryControls(true);
+    let result;
+    try{
+        result=await chrome.runtime.sendMessage({type:"github.setSyncPaused",accountId,repositoryId,paused:!automaticPaused});
+    }catch{
+        //the queue may have saved the setting before the response was lost
+    }
+    const saved=typeof result?.automaticPaused==="boolean";
+    if(saved && accountId===repositoryAccountId && repositoryId===activeRepositoryId){
+        showAutomaticSyncState(result.automaticPaused);
+    }
+    savingSyncPause=false;
+    updateRepositoryControls(false);
+    if(!refreshConnectionAfterWrite()){
+        updateQueue(saved?"":result?.message??"Leet2Git could not confirm the automatic synchronization setting.");
     }
 }
 
@@ -265,7 +338,7 @@ async function syncSample(){
     }
     synchronizingSample=true;
     updateRepositoryControls(true);
-    showSampleResult("Synchronizing…");
+    showSampleResult(automaticPaused?"Saving sample submission…":"Synchronizing…");
     let result;
     try{
         result=await chrome.runtime.sendMessage({
@@ -293,9 +366,7 @@ async function syncSample(){
     }
     synchronizingSample=false;
     updateRepositoryControls(false);
-    if(checkConnectionAfterWrite){
-        updateConnection("github.status");
-    }else{
+    if(!refreshConnectionAfterWrite()){
         updateQueue();
     }
 }
@@ -345,6 +416,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
 
 async function updateRepositories(message){
     const request=++latestRepositoryRequest;
+    loadingRepositories=true;
     const selecting=message?.type==="github.selectRepository";
     const creating=message?.type==="github.createRepository";
     const refreshing=message==="github.refreshRepositories";
@@ -365,6 +437,7 @@ async function updateRepositories(message){
     if(request!==latestRepositoryRequest){
         return;
     }
+    loadingRepositories=false;
     creatingRepository=false;
     if(result?.connection){
         showConnection(result.connection);
@@ -397,9 +470,7 @@ async function updateRepositories(message){
         showCreationResult(result);
     }
     updateRepositoryControls(false);
-    if(checkConnectionAfterWrite){
-        updateConnection("github.status");
-    }else if(!result?.connection){
+    if(!refreshConnectionAfterWrite() && !result?.connection){
         updateQueue();
     }
 }
@@ -434,6 +505,7 @@ function showConnection({state,username,message,canDisconnect}){
         updateRepositories("github.repositories");
     }else{
         latestRepositoryRequest++;
+        loadingRepositories=false;
         resetRepositoryOptions();
         if(!connecting){
             updateQueue();
@@ -476,6 +548,9 @@ selectRepositoryButton.addEventListener("click",()=>updateRepositories({
 }));
 repositoryName.addEventListener("input",updateRepositoryPreview);
 readmeIndexButton.addEventListener("click",toggleReadmeIndex);
+pauseSyncButton.addEventListener("click",toggleSyncPause);
+syncNowButton.addEventListener("click",()=>runQueueAction({type:"github.syncNow",accountId:repositoryAccountId,
+    repositoryId:activeRepositoryId},syncNowButton,"Synchronizing…"));
 sampleSubmissionSelect.addEventListener("change",()=>showSampleResult("Ready to sync"));
 sampleSyncButton.addEventListener("click",syncSample);
 createRepositoryForm.addEventListener("submit",(event)=>{
@@ -496,7 +571,7 @@ chrome.runtime.onMessage.addListener((message,sender)=>{
     if(message==="github.queueChanged"){
         updateQueue();
     }else if(message==="github.statusChanged"){
-        if(creatingRepository || synchronizingSample || savingReadmeIndex || retryingQueue){
+        if(creatingRepository || synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause){
             //let the write report its result before checking the connection again
             checkConnectionAfterWrite=true;
         }else{

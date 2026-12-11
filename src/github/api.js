@@ -10,17 +10,22 @@ function milliseconds(seconds){
     }
 }
 
+function httpDate(value){
+    const date=new Date(value??NaN);
+    const time=date.getTime();
+    if(Number.isFinite(time) && date.toUTCString()===value){
+        return time;
+    }
+}
+
 function retryAfter(headers){
     const value=headers.get("Retry-After");
     const delay=milliseconds(value);
     if(delay!==undefined){
         return {retryAfterMs:delay};
     }
-    const date=new Date(value??NaN);
-    if(date.toUTCString()===value){
-        return {retryAt:date.getTime()};
-    }
-    return {};
+    const retryAt=httpDate(value);
+    return retryAt===undefined?{}:{retryAt};
 }
 
 function retryTiming(response){
@@ -35,6 +40,12 @@ function retryTiming(response){
         if(reset!==undefined){
             timing.retryAt=Math.max(timing.retryAt??0,reset);
         }
+    }
+    const serverTime=httpDate(headers.get("Date"));
+    const serverDelay=timing.retryAt-serverTime;
+    if(Number.isSafeInteger(serverDelay) && serverDelay>0){
+        //keep the server's minimum delay when the browser clock is ahead
+        timing.retryAfterMs=Math.max(timing.retryAfterMs??0,serverDelay);
     }
     return timing;
 }

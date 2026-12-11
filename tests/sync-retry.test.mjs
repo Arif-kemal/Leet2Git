@@ -46,6 +46,27 @@ test("honors a Retry-After HTTP date from a 429 response",async(context)=>{
     assert.equal(retryDeadline(failure,1,now),retryAt);
 });
 
+test("respects an absolute Retry-After when the browser clock is ahead of GitHub's clock",async(context)=>{
+    const serverTime=now-360000;
+    const retryAt=serverTime+180000;
+    const error=await responseFailure(context,429,{"Date":new Date(serverTime).toUTCString(),
+        "Retry-After":new Date(retryAt).toUTCString()});
+    const failure=classifySyncFailure(error);
+    assert.deepEqual(failure,{state:"retry",failure:"rateLimit",retryAfterMs:180000,retryAt});
+    assert.equal(retryDeadline(failure,1,now),now+180000);
+});
+
+test("uses the server clock for a primary limit reset and honors the absolute deadline too",async(context)=>{
+    const serverTime=now-360000;
+    const reset=serverTime+180000;
+    const error=await responseFailure(context,403,{"Date":new Date(serverTime).toUTCString(),
+        "X-RateLimit-Remaining":"0","X-RateLimit-Reset":String(reset/1000)});
+    const failure=classifySyncFailure(error);
+    assert.deepEqual(failure,{state:"retry",failure:"rateLimit",retryAfterMs:180000,retryAt:reset});
+    assert.equal(retryDeadline(failure,1,now),now+180000);
+    assert.equal(retryDeadline(failure,1,serverTime-60000),reset);
+});
+
 test("observes a reset on a 429 with no remaining-count header",async(context)=>{
     const retryAt=now+240000;
     const error=await responseFailure(context,429,{"X-RateLimit-Reset":String(retryAt/1000)});
@@ -63,6 +84,8 @@ test("waits at least a minute for a secondary limit without an applicable reset"
 test("does not infer a rate limit from invalid timing headers on a forbidden response",async(context)=>{
     const error=await responseFailure(context,403,{"Retry-After":"2.5","X-RateLimit-Reset":"-99"});
     assert.deepEqual(classifySyncFailure(error),{state:"blocked",failure:"repositoryAccess"});
+    const response=new Response(null,{status:403,headers:{"Retry-After":"Invalid Date"}});
+    assert.equal(await classifyRateLimit(response,{}),undefined);
 });
 
 test("drops malformed and overflowing retry hints",async(context)=>{

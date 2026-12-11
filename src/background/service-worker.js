@@ -6,7 +6,7 @@ import {createRepository,listWritableRepositories,validateRepositoryCreation} fr
 import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
-    clearGitHubSession,readGitHubSession,readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,
+    clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,
     restrictSessionStorage,saveGitHubSession,saveReadmeIndexSetting,saveSelectedRepository
 } from "../storage/storage.js";
 import {enqueueSync,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";
@@ -354,6 +354,9 @@ async function enqueueSample({accountId,repositoryId,submission}){
         return {status:"queued",message:"This submission is already queued."};
     }
     queueChanged();
+    if(await readAutomaticSyncPaused(accountId,repositoryId)){
+        return {status:"queued",message:"Automatic synchronization is paused. The submission is saved."};
+    }
     return processor.wake(entry.id);
 }
 
@@ -465,7 +468,7 @@ function runAction(action,input){
             void processor.resumeAuthentication().catch(()=>{});
         }else if(action==="github.disconnect" || action==="github.selectRepository" || action==="github.createRepository"){
             queueChanged();
-            void processor.wake();
+            void processor.restore().catch(()=>{});
         }
         return status;
     });
@@ -490,7 +493,7 @@ async function recoverQueue(){
     }
     await prepareRepositoryStorage();
     if((await readSyncQueue()).length){
-        return processor.wake();
+        return processor.restore();
     }
 }
 
@@ -510,6 +513,17 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     const action=typeof message==="string"?message:message?.type;
     if(message==="github.queueStatus"){
         processor.status().catch(()=>({available:false})).then(sendResponse);
+        return true;
+    }
+    if(action==="github.setSyncPaused" || action==="github.syncNow"){
+        const {accountId,repositoryId,paused}=message;
+        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
+            (action==="github.setSyncPaused" && typeof paused!=="boolean")){
+            return;
+        }
+        const work=action==="github.setSyncPaused"?processor.setPaused({accountId,repositoryId,paused}):
+            processor.syncNow({accountId,repositoryId});
+        work.catch(()=>({status:"failed",message:"Leet2Git could not update synchronization. Try again."})).then(sendResponse);
         return true;
     }
     if(action==="github.retryQueue"){

@@ -157,6 +157,10 @@ export function readSyncQueue(){
     return pendingMutation.then(readStoredQueue);
 }
 
+export function snapshotSyncQueue(){
+    return modifyQueue((entries)=>({value:entries}));
+}
+
 export function resumeQueuedAuthentication(accountId){
     if(!positiveId(accountId)){
         return Promise.resolve(false);

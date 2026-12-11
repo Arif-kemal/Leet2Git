@@ -32,6 +32,16 @@ export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch}){
     return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch}});
 }
 
+export async function readAutomaticSyncPaused(accountId,repositoryId){
+    const key=`githubAutomaticSyncPaused:${accountId}:${repositoryId}`;
+    return (await chrome.storage.local.get(key))[key]===true;
+}
+
+export function saveAutomaticSyncPaused(accountId,repositoryId,paused){
+    const key=`githubAutomaticSyncPaused:${accountId}:${repositoryId}`;
+    return paused?chrome.storage.local.set({[key]:true}):chrome.storage.local.remove(key);
+}
+
 export async function readReadmeIndexSetting(accountId,repositoryId){
     const key=`githubReadmeIndex:${accountId}:${repositoryId}`;
     const stored=await chrome.storage.local.get(key);

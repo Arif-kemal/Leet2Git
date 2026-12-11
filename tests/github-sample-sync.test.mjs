@@ -50,6 +50,18 @@ function retryMessage(id,repositoryId=repository.id,accountId=user.id){
     return {type:"github.retryQueue",id,accountId,repositoryId};
 }
 
+function pauseMessage(paused,repositoryId=repository.id,accountId=user.id){
+    return {type:"github.setSyncPaused",accountId,repositoryId,paused};
+}
+
+function manualMessage(repositoryId=repository.id,accountId=user.id){
+    return {type:"github.syncNow",accountId,repositoryId};
+}
+
+function selectMessage(repositoryId,accountId=user.id){
+    return {type:"github.selectRepository",accountId,repositoryId};
+}
+
 function flushEvents(){
     return new Promise((resolve)=>setImmediate(resolve));
 }
@@ -177,6 +189,50 @@ function gitRoutes(){
         [`GET ${repoPath}/branches/${branch}`]:()=>Response.json({name:branch,protected:false,commit:{sha:oldCommit}}),
         [patchRef]:()=>ref(newCommit)
     };
+}
+
+function advancingGitRoutes(){
+    const routes={...authRoutes(),...gitRoutes()};
+    const remote={head:oldCommit,tree:oldTree,posts:[],published:[]};
+    const nextTrees=[newTree,"e".repeat(40),"2".repeat(40)];
+    const nextCommits=[newCommit,"f".repeat(40),"3".repeat(40)];
+    const groups=[];
+    routes[getRef]=()=>ref(remote.head);
+    routes[`GET ${repoPath}/branches/${branch}`]=()=>Response.json({name:branch,protected:false,commit:{sha:remote.head}});
+    routes[postTree]=async(request)=>{
+        const posted=await request.json();
+        assert.equal(posted.base_tree,remote.tree);
+        const step=remote.posts.length;
+        const sha=nextTrees[step];
+        const [difficulty]=posted.tree[0].path.split("/");
+        assert.ok(!groups.some(({path})=>path===difficulty));
+        groups.push({path:difficulty,mode:"040000",type:"tree",sha:String(step+1).padStart(40,"0")});
+        const tree=[...groups];
+        routes[`GET ${repoPath}/git/trees/${sha}`]=()=>Response.json({sha,truncated:false,tree});
+        remote.posts.push(posted);
+        return Response.json({sha},{status:201});
+    };
+    routes[postCommit]=async(request)=>{
+        const step=remote.posts.length-1;
+        const {tree,parents}=await request.json();
+        assert.equal(tree,nextTrees[step]);
+        assert.deepEqual(parents,[remote.head]);
+        const sha=nextCommits[step];
+        const commit={sha,tree:{sha:tree},parents:[{sha:remote.head}]};
+        routes[`GET ${repoPath}/git/commits/${sha}`]=()=>Response.json(commit);
+        return Response.json(commit,{status:201});
+    };
+    routes[patchRef]=async(request)=>{
+        const step=remote.posts.length-1;
+        const {sha,force}=await request.json();
+        assert.equal(force,false);
+        assert.equal(sha,nextCommits[step]);
+        remote.head=sha;
+        remote.tree=nextTrees[step];
+        remote.published.push(sha);
+        return ref(sha);
+    };
+    return {routes,remote};
 }
 
 function writeCalls(calls){
@@ -340,6 +396,47 @@ test("retains a capped rate-limited entry for manual retry after the cooldown",a
     assert.deepEqual(queuedEntries(local),[]);
 });
 
+test("pause silences retry alarms while manual sync and resume honor the GitHub cooldown",async(context)=>{
+    const {request,local,alarms,events,clock}=await mockWorker(context);
+    const reset=clock.now+180000;
+    const routes={...authRoutes(),...gitRoutes(),"GET /user":()=>Response.json({message:"Primary quota exhausted."},{
+        status:403,headers:{"X-RateLimit-Remaining":"0","X-RateLimit-Reset":String(reset/1000)}
+    })};
+    const calls=mockGitHub(context,routes);
+    assert.equal((await request(syncMessage())).status,"queued");
+    const [saved]=queuedEntries(local);
+    assert.equal(saved.failure,"rateLimit");
+    assert.equal(saved.nextAt,reset);
+    assert.equal(alarms.get(alarmName)?.scheduledTime,reset);
+
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    await waitFor(()=>!alarms.has(alarmName),"Pausing did not clear the automatic retry alarm.");
+    const waiting=await request(manualMessage());
+    assert.equal(waiting.status,"queued",waiting.message);
+    assert.equal(waiting.nextAt,reset);
+    assertFailed(await request(retryMessage(saved.id)),/limit|deadline|wait/i);
+    assert.deepEqual(queuedEntries(local),[saved]);
+    assert.deepEqual(calls,["GET /user"]);
+
+    assert.deepEqual(await request(pauseMessage(false)),{automaticPaused:false});
+    await waitFor(()=>alarms.get(alarmName)?.scheduledTime===reset,"Resume did not restore the original retry deadline.");
+    const pendingAlarm=alarms.get(alarmName);
+    assert.deepEqual(calls,["GET /user"]);
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    await waitFor(()=>!alarms.has(alarmName),"The retry alarm remained active after pausing again.");
+    routes["GET /user"]=()=>Response.json(user);
+    clock.now=reset;
+    await events.alarm(pendingAlarm);
+    await flushEvents();
+    assert.deepEqual(calls,["GET /user"]);
+    assert.deepEqual(queuedEntries(local),[saved]);
+
+    assert.equal((await request(manualMessage())).status,"synced");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+});
+
 test("checks the selected repository and disables sample synchronization for ordinary repositories and packed builds",async(context)=>{
     const calls=mockGitHub(context,authRoutes());
     const {request,restart,local,options}=await mockWorker(context);
@@ -464,39 +561,14 @@ test("never contacts GitHub when the submission cannot be stored",async(context)
 test("can enqueue a different sample during synchronization and processes both in FIFO order",async(context)=>{
     const started=Promise.withResolvers();
     const resume=Promise.withResolvers();
-    const finalTree="e".repeat(40);
     const finalCommit="f".repeat(40);
-    const easyTree="1".repeat(40);
-    let head=oldCommit;
-    const posted=[];
-    const calls=mockGitHub(context,{
-        ...authRoutes(),...gitRoutes(),
-        [getRef]:()=>ref(head),
-        [getTree]:async()=>{
-            started.resolve();
-            await resume.promise;
-            return emptyTree();
-        },
-        [`GET ${repoPath}/git/commits/${newCommit}`]:()=>Response.json({sha:newCommit,tree:{sha:newTree}}),
-        [`GET ${repoPath}/git/trees/${newTree}`]:()=>Response.json({sha:newTree,truncated:false,tree:[{path:"Easy",mode:"040000",type:"tree",sha:easyTree}]}),
-        [postTree]:async(request)=>{
-            const tree=await request.json();
-            posted.push(tree);
-            return Response.json({sha:head===oldCommit?newTree:finalTree},{status:201});
-        },
-        [postCommit]:async(request)=>{
-            const {tree,parents}=await request.json();
-            assert.deepEqual(parents,[head]);
-            return Response.json({sha:head===oldCommit?newCommit:finalCommit,tree:{sha:tree},parents:[{sha:head}]},{status:201});
-        },
-        [`GET ${repoPath}/branches/${branch}`]:()=>Response.json({name:branch,protected:false,commit:{sha:head}}),
-        [patchRef]:async(request)=>{
-            const {sha,force}=await request.json();
-            assert.equal(force,false);
-            head=sha;
-            return ref(sha);
-        }
-    });
+    const {routes,remote}=advancingGitRoutes();
+    routes[getTree]=async()=>{
+        started.resolve();
+        await resume.promise;
+        return emptyTree();
+    };
+    const calls=mockGitHub(context,routes);
     const {request,local}=await mockWorker(context);
     const first=request(syncMessage());
     await Promise.race([started.promise,first.then((result)=>assert.fail(result.message))]);
@@ -509,10 +581,10 @@ test("can enqueue a different sample during synchronization and processes both i
         assert.equal((await first).status,"synced");
         await waitFor(()=>queuedEntries(local).length===0,"The queued second sample was not processed.");
         assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef,postTree,postCommit,patchRef]);
-        assert.deepEqual(posted.map(({base_tree:base,tree})=>[base,tree[0].path.split("/").slice(0,2).join("/")]),[
+        assert.deepEqual(remote.posts.map(({base_tree:base,tree})=>[base,tree[0].path.split("/").slice(0,2).join("/")]),[
             [oldTree,"Easy/0009-palindrome-number"],[newTree,"Medium/0002-add-two-numbers"]
         ]);
-        assert.equal(head,finalCommit);
+        assert.equal(remote.head,finalCommit);
     }finally{
         resume.resolve();
     }
@@ -603,6 +675,157 @@ test("keeps an offline submission queued for its original repository when anothe
     await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"The original repository did not finish the saved submission.");
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
     assert.equal((await request("github.queueStatus")).lastResult?.commitSha,newCommit);
+});
+
+test("defaults to automatic sync and preserves pause settings across repository and account changes",async(context)=>{
+    const routes=authRoutes();
+    const calls=mockGitHub(context,routes);
+    const {request,restart,popupSender,local,sessionData}=await mockWorker(context);
+    const initial=await request("github.queueStatus");
+    assert.equal(initial.automaticPaused,false);
+    assert.equal(initial.canControl,true);
+    assert.equal(initial.running,false);
+    assert.equal(await request(pauseMessage("true")),undefined);
+    assert.equal(await request(pauseMessage(true),{...popupSender,frameId:1}),undefined);
+    assert.equal(await request(manualMessage(),{...popupSender,origin:"https://example.com"}),undefined);
+    assertFailed(await request(manualMessage(repository.id,88)),/account|select|repository/i);
+
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    await restart();
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    assert.equal((await request(selectMessage(otherRepository.id))).selected?.id,otherRepository.id);
+    const other=await request("github.queueStatus");
+    assert.equal(other.automaticPaused,false);
+    assert.equal(other.canControl,true);
+    assert.match((await request(pauseMessage(false))).message,/account|select|repository/i);
+    assert.deepEqual(await request(pauseMessage(true,otherRepository.id)),{automaticPaused:true});
+    assert.equal((await request(manualMessage(otherRepository.id))).status,"unchanged");
+
+    const nextUser={id:88,login:"another-user"};
+    sessionData.githubSession={...session(),user:nextUser};
+    local[`githubRepository:${nextUser.id}`]={...selection(repository),accountId:nextUser.id};
+    routes["GET /user"]=()=>Response.json(nextUser);
+    await restart();
+    assert.equal((await request("github.queueStatus")).automaticPaused,false);
+    assert.deepEqual(await request(pauseMessage(true,repository.id,nextUser.id)),{automaticPaused:true});
+    sessionData.githubSession=session();
+    routes["GET /user"]=()=>Response.json(user);
+    await restart();
+    assert.equal((await request(selectMessage(repository.id))).selected?.id,repository.id);
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    assert.deepEqual(await request(pauseMessage(false)),{automaticPaused:false});
+    await request(selectMessage(otherRepository.id));
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    sessionData.githubSession={...session(),user:nextUser};
+    routes["GET /user"]=()=>Response.json(nextUser);
+    await restart();
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("lets an active reference update finish after pause and resumes the next submission on request",async(context)=>{
+    const reachedPatch=Promise.withResolvers();
+    const continuePatch=Promise.withResolvers();
+    const {routes,remote}=advancingGitRoutes();
+    const patch=routes[patchRef];
+    routes[patchRef]=async(request)=>{
+        reachedPatch.resolve();
+        await continuePatch.promise;
+        return patch(request);
+    };
+    const calls=mockGitHub(context,routes);
+    const {request,local,alarms}=await mockWorker(context);
+    const first=request(syncMessage());
+    await Promise.race([reachedPatch.promise,first.then((result)=>assert.fail(result.message))]);
+    try{
+        assert.equal((await request(syncMessage(repository.id,"add-two-numbers"))).status,"queued");
+        let pause;
+        void request(pauseMessage(true)).then((result)=>{pause=result;});
+        await waitFor(()=>pause,"Pausing waited for the active GitHub reference update.");
+        assert.deepEqual(pause,{automaticPaused:true});
+        const status=await request("github.queueStatus");
+        assert.equal(status.running,true);
+        assert.deepEqual(status.entries.map(({state})=>state),["processing","queued"]);
+        assert.deepEqual(remote.published,[]);
+        continuePatch.resolve();
+        assert.equal((await first).status,"synced");
+        assert.deepEqual(remote.published,[newCommit]);
+        assert.deepEqual(queuedEntries(local).map(({submission,state})=>[submission.problemId,state]),[[2,"queued"]]);
+        assert.equal(alarms.has(alarmName),false);
+
+        assert.deepEqual(await request(pauseMessage(false)),{automaticPaused:false});
+        await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"Resume did not finish the pending submission.");
+        assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef,postTree,postCommit,patchRef]);
+    }finally{
+        continuePatch.resolve();
+    }
+});
+
+test("recovers a paused queue and manually syncs only its original eligible FIFO snapshot",async(context)=>{
+    const {routes,remote}=advancingGitRoutes();
+    const started=Promise.withResolvers();
+    const finish=Promise.withResolvers();
+    routes[getTree]=async()=>{
+        started.resolve();
+        await finish.promise;
+        return emptyTree();
+    };
+    const calls=mockGitHub(context,routes);
+    const {request,restart,local,sessionData,alarms}=await mockWorker(context);
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    assert.equal((await request(syncMessage())).status,"queued");
+    assert.equal((await request(syncMessage(repository.id,"add-two-numbers"))).status,"queued");
+    assert.equal((await request(syncMessage())).status,"queued");
+    const saved=structuredClone(queuedEntries(local));
+    assert.deepEqual(saved.map(({submission,state})=>[submission.problemId,state]),[[9,"queued"],[2,"queued"]]);
+    assert.deepEqual(calls,[]);
+    assert.equal(alarms.has(alarmName),false);
+
+    delete sessionData.githubSession;
+    await restart();
+    assert.equal((await request("github.queueStatus")).canControl,false);
+    assertFailed(await request(manualMessage()),/account|connect|select/i);
+    assert.deepEqual(queuedEntries(local),saved);
+    const otherUser={id:88,login:"another-user"};
+    sessionData.githubSession={...session(),user:otherUser};
+    local[`githubRepository:${otherUser.id}`]={...selection(repository),accountId:otherUser.id};
+    assert.equal((await request(manualMessage(repository.id,otherUser.id))).status,"unchanged");
+    assert.deepEqual(queuedEntries(local),saved);
+    assert.deepEqual(calls,[]);
+    sessionData.githubSession=session();
+    assert.equal((await request("github.connect")).state,"connected");
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    assert.deepEqual(writeCalls(calls),[]);
+
+    const synchronization=request(manualMessage());
+    await Promise.race([started.promise,synchronization.then((result)=>assert.fail(result.message))]);
+    try{
+        const repeated=await Promise.all([request(manualMessage()),request(manualMessage())]);
+        for(const result of repeated){
+            assert.equal(result.status,"queued",result.message);
+            assert.match(result.message,/already|progress|running/i);
+        }
+        assert.equal((await request(syncMessage(repository.id,"regular-expression-matching"))).status,"queued");
+        assert.deepEqual(queuedEntries(local).map(({submission,state})=>[submission.problemId,state]),[[9,"processing"],[2,"queued"],[10,"queued"]]);
+        finish.resolve();
+        assert.equal((await synchronization).status,"synced");
+        assert.deepEqual(queuedEntries(local).map(({submission,state})=>[submission.problemId,state]),[[10,"queued"]]);
+        assert.equal((await request("github.queueStatus")).automaticPaused,true);
+        assert.deepEqual(remote.posts.map(({tree})=>tree[0].path.split("/")[0]),["Easy","Medium"]);
+        assert.deepEqual(remote.published,[newCommit,"f".repeat(40)]);
+
+        assert.equal((await request(manualMessage())).status,"synced");
+        assert.deepEqual(queuedEntries(local),[]);
+        assert.equal((await request("github.queueStatus")).automaticPaused,true);
+        const before=calls.length;
+        const empty=await request(manualMessage());
+        assert.equal(empty.status,"unchanged",empty.message);
+        assert.match(empty.message,/no eligible|nothing/i);
+        assert.equal(calls.length,before);
+        assert.equal(remote.published.length,3);
+    }finally{
+        finish.resolve();
+    }
 });
 
 test("publishes the explicit README opt-in with the submission and consumes that approval",async(context)=>{
@@ -721,9 +944,103 @@ test("keeps a protected branch rejection for a deliberate retry and clears its p
     const count=calls.length;
     await request(retryMessage(blocked.id,repository.id,88));
     assert.equal(calls.length,count);
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
     routes[patchRef]=()=>ref(newCommit);
     assert.equal((await request(retryMessage(blocked.id))).status,"synced");
     assert.deepEqual(queuedEntries(local),[]);
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+});
+
+test("manually verifies an uncertain indexed commit while paused without repeating its writes",async(context)=>{
+    const {request,local,clock,restart,alarms}=await mockWorker(context);
+    let published=false;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>ref(published?newCommit:oldCommit),
+        [patchRef]:()=>{
+            published=true;
+            throw new Error("Response lost after the branch was updated.");
+        }
+    });
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    assert.deepEqual(await request(indexMessage(true)),{readmeIndexEnabled:true});
+    const approval=local[indexKey].approvalId;
+    assert.equal((await request(syncMessage())).status,"queued");
+    assert.equal((await request(manualMessage())).status,"uncertain");
+    const [saved]=queuedEntries(local);
+    assert.equal(saved.state,"uncertain");
+    assert.equal(local[pendingKey].queueId,saved.id);
+    assert.deepEqual(local[pendingKey].indexState,{accountId:user.id,approvalId:approval,verified:true});
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.equal(alarms.has(alarmName),false);
+
+    const before=calls.length;
+    assert.equal((await request(manualMessage())).status,"unchanged");
+    assert.equal(calls.length,before);
+    clock.now=saved.nextAt;
+    await restart();
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    assert.equal(calls.length,before);
+    assert.deepEqual(queuedEntries(local),[saved]);
+
+    const verified=await request(manualMessage());
+    assert.equal(verified.status,"synced",verified.message);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(local[pendingKey],undefined);
+    assert.ok(calls.slice(before).includes(getRef));
+    assert.deepEqual(writeCalls(calls.slice(before)),[]);
+    assert.deepEqual(local[indexKey],{enabled:true,verifiedHead:{branch,sha:newCommit}});
+    const status=await request("github.queueStatus");
+    assert.equal(status.automaticPaused,true);
+    assert.equal(status.lastResult?.verifiedPrevious,true);
+    assert.equal(status.lastResult?.commitSha,newCommit);
+});
+
+test("keeps the verification deadline when an uncertain update reaches the retry cap",async(context)=>{
+    let published=false;
+    let available=false;
+    const temporary=()=>new Response(null,{status:503,headers:{"Retry-After":"600"}});
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>published && !available?temporary():ref(published?newCommit:oldCommit),
+        [patchRef]:()=>{
+            published=true;
+            return temporary();
+        }
+    });
+    const {request,local,clock,alarms}=await mockWorker(context);
+    await request(pauseMessage(true));
+    assert.equal((await request(syncMessage())).status,"queued");
+    for(const attempt of [1,2,3,4]){
+        const result=await request(manualMessage());
+        assert.equal(result.status,"uncertain",result.message);
+        const [entry]=queuedEntries(local);
+        assert.equal(entry.attempts,attempt);
+        assert.equal(entry.nextAt,clock.now+600000);
+        if(attempt<4){
+            clock.now=entry.nextAt;
+        }
+    }
+    const [blocked]=queuedEntries(local);
+    assert.equal(blocked.state,"blocked");
+    assert.equal(local[pendingKey].queueId,blocked.id);
+    assert.equal(alarms.has(alarmName),false);
+    const before=calls.length;
+    assertFailed(await request(retryMessage(blocked.id)),/deadline|wait/i);
+    assert.equal((await request(manualMessage())).status,"unchanged");
+    assert.equal((await request("github.queueStatus")).entries[0].canRetry,false);
+    assert.equal(calls.length,before);
+    assert.deepEqual(queuedEntries(local),[blocked]);
+
+    clock.now=blocked.nextAt;
+    available=true;
+    assert.equal((await request("github.queueStatus")).entries[0].canRetry,true);
+    assert.equal((await request(retryMessage(blocked.id))).status,"synced");
+    assert.deepEqual(calls.slice(before),["GET /user",installationsPath,repositoriesPath,getRef]);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(local[pendingKey],undefined);
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
 });
 
 test("verifies a lost reference-update response after a worker restart without repeating writes",async(context)=>{

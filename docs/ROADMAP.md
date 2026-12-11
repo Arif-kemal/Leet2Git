@@ -31,6 +31,8 @@ Save validated submissions locally before attempting GitHub writes. Process elig
 
 Reuse bounded, verified Git objects in worker memory while keeping write authorization and branch checks fresh. [Synchronization benchmark](PERFORMANCE.md)
 
+Persist automatic pause per account and repository. Allow a bounded **Sync now** pass and deliberate retries through the same queue, with GitHub cooldowns and publication verification intact. [Chrome walkthrough](AUTHENTICATION.md#test-pause-resume-and-sync-now-in-chrome)
+
 ## Release checklist
 
 - Remove the development sample fixtures, sample actions, and sample selector before packaging a production release. Keep publication recovery compatible with pending queue entries.

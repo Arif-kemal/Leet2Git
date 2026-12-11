@@ -105,7 +105,7 @@ If the app reports a conflict, review the root README and the affected problem m
 4. At `chrome://extensions`, click **Reload** while still offline. Reopen the popup and confirm the submissions are still pending and waiting for authentication. Restore the network and reconnect the original GitHub account. Keep the test repository selected and wait until the displayed retry deadline. Confirm that both eligible entries finish without a second sample click.
 5. Repeat the offline enqueue with another sample, close Chrome completely, and reopen it. Confirm the queue still shows pending work. Restore the network, connect the original account, and select the test repository. A saved retry deadline still applies after sign-in.
 6. To check repository isolation, queue a sample offline, restore the connection, and select another accessible repository before the retry deadline. Confirm the popup reports that the entry is waiting for its original destination and that the other repository receives no commit. If a second GitHub account is available, disconnect locally and connect it to verify that it cannot process or view the original entry's details. Reconnect the original account and select the test repository to finish.
-7. If the queue shows **Needs attention**, resolve the reported problem, then use **Retry sample** while connected to the original account and test repository. For an ambiguous update, the next eligible attempt checks GitHub for the existing commit first. Use the queue status and GitHub branch history to confirm the result.
+7. If the queue shows **Needs attention**, resolve the reported problem, then use **Retry** while connected to the original account and test repository. For an ambiguous update, the next eligible attempt checks GitHub for the existing commit first. Use the queue status and GitHub branch history to confirm the result.
 
 The queue has a limit of 50 entries and 2 MiB of UTF-8 JSON, including room for status updates. It stores validated source code in the local Chrome profile with trusted extension access. Authorization credentials stay in their existing authentication context. Confirmed entries are removed from the queue. A full queue reports the failure before contacting GitHub.
 
@@ -119,6 +119,20 @@ Temporary failures get up to three automatic retries after the initial attempt, 
 4. Verify that the queue shows a submission waiting for its original repository and that B's branch history gained no Leet2Git commit. Select A again and confirm the queue completes. Check A's history for the submission's commit or **Nothing to update** if the fixture was already present.
 
 For reproducible API counts, run the mocked benchmark instead of comparing Chrome wall-clock times. [Benchmark and measured results](PERFORMANCE.md)
+
+## Test pause, resume, and Sync now in Chrome
+
+1. Start the backend with `node --env-file="$HOME/.config/leet2git/auth.env" dev/auth-server.mjs`. Reload the unpacked extension in `chrome://extensions`, open the popup, and connect GitHub.
+2. Refresh repositories and select `Arif-kemal/Leet2Git-Creation-Test`. Confirm the test App has Contents read and write access and the repository has an initial commit. Automatic synchronization starts on for a repository with no saved preference.
+3. In **Synchronization queue**, click **Pause synchronization**. From the development selector, choose sample **9. Same Tree** and click **Queue sample solution**. Repeat with **10. Add Two Numbers**. The popup should show two pending entries. Confirm the GitHub branch history has not advanced.
+4. Click **Reload** at `chrome://extensions` and reopen the popup. Confirm that the queue survived. Connect the original GitHub account again if prompted and select the test repository. The popup should show **Automatic synchronization is paused** and both entries should still be pending.
+5. Click **Sync now** once. The two eligible items should finish in FIFO order while automatic synchronization remains paused. For each fixture that changes files, verify one commit on GitHub. An already synchronized fixture completes without a new commit.
+6. Queue sample **11. Regular Expression Matching**. Confirm it stays pending while paused. Click **Resume synchronization** and confirm the item finishes automatically and the popup shows **Automatic synchronization is on**.
+7. Submit sample 11 again. Confirm **Nothing to update** and check that the branch history has no additional commit.
+
+Pause is saved by GitHub account and repository. A claimed operation can finish safely after a pause. A paused queue still saves new submissions and keeps its deadlines and publication records. **Sync now** processes only the eligible submissions present when clicked. **Retry** is available for an individual blocked item after its cooldown and uses the same destination, authorization, ownership, and publication checks. An uncertain update is checked before Leet2Git attempts another write.
+
+Paused destinations do not schedule automatic retries. Resume restores scheduling from the saved deadlines. GitHub throttling can apply to the current account across repositories, including during a manual pass. The popup shows the next eligible time when available. Use the automated suite to test rate limits. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
 ## Run automated tests
 

@@ -1,5 +1,5 @@
-import {readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
-import {clearPendingReferenceUpdate,readPendingReferenceUpdate} from "../storage/storage.js";
+import {readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,snapshotSyncQueue,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
+import {clearPendingReferenceUpdate,readAutomaticSyncPaused,readPendingReferenceUpdate,saveAutomaticSyncPaused} from "../storage/storage.js";
 import {sameQueueDestination} from "./queued-submission.js";
 import {classifySyncFailure,maxSyncAttempts,retryDeadline} from "./sync-retry.js";
 
@@ -7,6 +7,35 @@ export const syncQueueAlarm="leet2git.syncQueue";
 const minute=60000;
 const processingRecovery=5*minute;
 const saved={status:"queued",message:"The submission is saved in the synchronization queue."};
+const busy={status:"queued",message:"Synchronization is already in progress."};
+const nothing={status:"unchanged",message:"No eligible submissions to synchronize."};
+
+function selectedScope(scope){
+    return Number.isSafeInteger(scope.accountId) && scope.accountId>0 &&
+        Number.isSafeInteger(scope.repository?.id) && scope.repository.id>0;
+}
+
+function matchesRequest(scope,{accountId,repositoryId}){
+    return selectedScope(scope) && scope.accountId===accountId && scope.repository.id===repositoryId;
+}
+
+function scopeWarning(scope){
+    return scope.accountId?"Select the original repository before continuing.":"Connect GitHub before synchronizing.";
+}
+
+function accountCooldown(entries,accountId){
+    let deadline=0;
+    for(const entry of entries){
+        if(entry.accountId===accountId && entry.failure==="rateLimit"){
+            deadline=Math.max(deadline,entry.nextAt??0);
+        }
+    }
+    return deadline;
+}
+
+function rateWaiting(nextAt){
+    return {status:"queued",message:"GitHub rate limited synchronization. Wait until the next eligible retry time.",nextAt};
+}
 
 function dueAt(entry){
     if(entry.state==="queued" || entry.state==="processing"){
@@ -31,14 +60,20 @@ async function arm(when){
     }
 }
 
-async function nextEntry(getScope){
+async function nextEntry(getScope,manual){
     const entries=await readSyncQueue();
     if(!entries.length){
         return {};
     }
     const scope=await getScope();
+    if(manual && !sameQueueDestination(manual.scope,scope)){
+        return {scopeChanged:true};
+    }
     if(!scope.canProcess){
         return {};
+    }
+    if(!manual && await readAutomaticSyncPaused(scope.accountId,scope.repository.id)){
+        return {paused:true};
     }
     let candidates=entries.filter((entry)=>sameQueueDestination(entry,scope));
     if(!candidates.length){
@@ -53,11 +88,13 @@ async function nextEntry(getScope){
     if(interrupted){
         candidates=[interrupted];
     }
+    if(manual){
+        candidates=candidates.filter(({id})=>manual.ids.has(id));
+    }
     const now=Date.now();
-    const rateLimit=Math.max(0,...entries.filter((entry)=>entry.accountId===scope.accountId && entry.failure==="rateLimit")
-        .map(({nextAt})=>nextAt??0));
+    const rateLimit=accountCooldown(entries,scope.accountId);
     if(rateLimit>now && candidates.some((entry)=>dueAt(entry)<Infinity)){
-        return {when:rateLimit};
+        return {when:rateLimit,rateLimit};
     }
     const entry=candidates.find((entry)=>dueAt(entry)<=now);
     return entry?{entry,pending}:{when:Math.min(...candidates.map(dueAt))};
@@ -78,15 +115,17 @@ async function saveFailure(entry,category,verifyFirst){
     const canSchedule=category.state!=="blocked";
     const timing={...category,state:"retry"};
     const next=canSchedule?retryDeadline(timing,entry.attempts):undefined;
-    const cooldown=category.failure==="rateLimit" && next===undefined?
+    const hasServerDeadline=category.retryAfterMs!==undefined || category.retryAt!==undefined;
+    const cooldown=(category.failure==="rateLimit" || (needsVerification && hasServerDeadline)) && next===undefined?
         retryDeadline(timing,maxSyncAttempts-1):undefined;
-    const nextAt=next??(!needsVerification?cooldown:undefined);
-    const state=needsVerification?"uncertain":next!==undefined?"retry":"blocked";
+    const nextAt=next??cooldown;
+    const state=needsVerification && cooldown===undefined?"uncertain":next!==undefined?"retry":"blocked";
     const failure=canSchedule && next===undefined && !needsVerification && !cooldown?"retryLimit":category.failure;
     const message=needsVerification && !["uncertain","authentication","repositoryAccess"].includes(category.failure)?
         `GitHub needs to verify the previous update. ${syncQueueFailureMessages[failure]}`:syncQueueFailureMessages[failure];
     await updateSyncEntry(entry.id,{state,failure,nextAt});
-    return {result:{status:needsVerification?"uncertain":state==="retry"?"queued":"failed",message},nextAt,
+    return {result:{status:needsVerification?"uncertain":state==="retry"?"queued":"failed",message,
+        ...(nextAt!==undefined?{nextAt}:{})},nextAt,
         pause:canSchedule};
 }
 
@@ -94,16 +133,38 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
     let running;
     let requested=false;
     let lastCompleted;
-    const retrying=new Set();
+    let active;
+    let manualPass;
+    let controls=Promise.resolve();
 
-    async function attempt(savedEntry,pending){
-        if(savedEntry.attempts>=maxSyncAttempts && pending===undefined){
-            const reason=syncQueueFailureMessages.retryLimit;
-            await updateSyncEntry(savedEntry.id,{state:"blocked",failure:"retryLimit",nextAt:undefined});
-            return {result:{status:"failed",message:reason}};
-        }
-        const entry=await updateSyncEntry(savedEntry.id,{state:"processing",attempts:savedEntry.attempts+1,nextAt:undefined,failure:undefined});
-        notify();
+    function control(work){
+        const operation=controls.then(work);
+        controls=operation.then(()=>{},()=>{});
+        return operation;
+    }
+
+    function claimNext(manual){
+        return control(async()=>{
+            const plan=manual?.stopped?{paused:true}:await nextEntry(getScope,manual);
+            const {entry,pending}=plan;
+            if(!entry){
+                if(!manual){
+                    await arm(plan.when);
+                }
+                return plan;
+            }
+            if(entry.attempts>=maxSyncAttempts && pending===undefined){
+                await updateSyncEntry(entry.id,{state:"blocked",failure:"retryLimit",nextAt:undefined});
+                return {...plan,result:{status:"failed",message:syncQueueFailureMessages.retryLimit}};
+            }
+            await arm(Date.now()+processingRecovery);
+            //the pause setting and the next claim share a short local operation
+            active=await updateSyncEntry(entry.id,{state:"processing",attempts:entry.attempts+1,nextAt:undefined,failure:undefined});
+            return {...plan,entry:active,previousAttempts:entry.attempts};
+        });
+    }
+
+    async function attempt(entry,pending,previousAttempts){
         let outcome;
         try{
             outcome=await execute(entry,pending);
@@ -146,41 +207,104 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             }
         }
         if(priorEntry){
-            await updateSyncEntry(entry.id,{state:"queued",attempts:savedEntry.attempts,nextAt:undefined,failure:undefined});
+            await updateSyncEntry(entry.id,{state:"queued",attempts:previousAttempts,nextAt:undefined,failure:undefined});
             return {};
         }
         return {result};
     }
 
-    async function drain(preferredId){
-        let preferredResult;
-        for(;;){
-            const {entry,pending,when}=await nextEntry(getScope);
-            if(!entry){
-                await arm(when);
-                return preferredResult??saved;
+    function scheduleAutomatic(outcome){
+        return control(async()=>{
+            const next=await nextEntry(getScope);
+            if(!next.entry){
+                await arm(next.when);
+                return;
             }
-            await arm(Date.now()+processingRecovery);
-            let outcome;
-            try{
-                outcome=await attempt(entry,pending);
-            }catch{
-                //if local storage rejected the state change, leave the record for a later event
-                await arm();
-                notify();
-                return {status:"failed",message:syncQueueFailureMessages.storage};
+            await arm(Math.min(outcome?.nextAt??Infinity,Date.now()+minute));
+            if(!outcome?.pause){
+                requested=true;
+            }
+        });
+    }
+
+    async function drain(preferredId,manual){
+        manualPass=manual;
+        let preferredResult;
+        let completed=0;
+        let published=false;
+        let interrupted;
+        while(!manual || manual.ids.size){
+            const plan=await claimNext(manual);
+            const {entry,pending,previousAttempts}=plan;
+            if(!entry){
+                if(!manual){
+                    return preferredResult??(plan.paused?{...saved,message:"Automatic synchronization is paused. The submission is saved."}:saved);
+                }
+                if(plan.rateLimit){
+                    interrupted=rateWaiting(plan.rateLimit);
+                }else if(plan.scopeChanged){
+                    interrupted={status:"failed",message:"The selected GitHub account or repository changed."};
+                }else if(plan.paused){
+                    interrupted={status:"queued",message:"Synchronization paused. The remaining submissions are saved."};
+                }
+                break;
             }
             notify();
+            let outcome;
+            try{
+                outcome=plan.result?{result:plan.result}:await attempt(entry,pending,previousAttempts);
+            }finally{
+                active=undefined;
+                notify();
+            }
+            const {result}=outcome;
+            if(manual && result){
+                manual.ids.delete(entry.id);
+                if(result.status==="synced" || result.status==="unchanged"){
+                    completed++;
+                    published ||= result.status==="synced";
+                }else{
+                    interrupted=result;
+                }
+            }
             if(entry.id===preferredId){
-                preferredResult??=outcome.result;
+                preferredResult??=result;
             }
             if(outcome.pause){
-                const remaining=await nextEntry(getScope);
-                const wakeAt=remaining.entry?Math.min(outcome.nextAt??Infinity,Date.now()+minute):remaining.when;
-                await arm(wakeAt);
-                return preferredResult??saved;
+                await scheduleAutomatic(outcome);
+                return preferredResult??(manual?manualResult(completed,published,interrupted):saved);
             }
         }
+        await scheduleAutomatic();
+        return preferredResult??manualResult(completed,published,interrupted);
+    }
+
+    function manualResult(completed,published,interrupted){
+        if(interrupted){
+            return completed?{...interrupted,message:`Processed ${completed} ${completed===1?"submission":"submissions"}. ${interrupted.message}`}:
+                interrupted;
+        }
+        if(!completed){
+            return nothing;
+        }
+        return published?{status:"synced",message:`Synchronization completed for ${completed} ${completed===1?"submission":"submissions"}.`}:
+            {status:"unchanged",message:"Nothing to update."};
+    }
+
+    function start(work){
+        running=work().catch(async()=>{
+            await control(()=>arm()).catch(()=>{});
+            return {status:"failed",message:syncQueueFailureMessages.storage};
+        }).finally(()=>{
+            running=undefined;
+            manualPass=undefined;
+            notify();
+            if(requested){
+                requested=false;
+                void wake();
+            }
+        });
+        return running;
     }
 
     function wake(preferredId){
@@ -188,14 +312,20 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             requested=true;
             return preferredId?Promise.resolve(saved):running;
         }
-        running=drain(preferredId).catch(()=>({status:"failed",message:syncQueueFailureMessages.storage})).finally(()=>{
-            running=undefined;
-            if(requested){
-                requested=false;
-                void wake();
+        return start(()=>drain(preferredId));
+    }
+
+    function restore(){
+        return control(async()=>{
+            if(running){
+                return true;
             }
-        });
-        return running;
+            const next=await nextEntry(getScope);
+            if(!next.entry){
+                await arm(next.when);
+            }
+            return !!next.entry;
+        }).then((ready)=>ready?wake():undefined);
     }
 
     async function resumeAuthentication(){
@@ -205,7 +335,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         const {accountId}=await getScope();
         await resumeQueuedAuthentication(accountId);
         notify();
-        return wake();
+        return restore();
     }
 
     async function status(){
@@ -213,45 +343,105 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         const entries=await readSyncQueue();
         const visible=entries.filter((entry)=>sameQueueDestination(entry,scope));
         const waitingCount=entries.length-visible.length;
+        const canControl=selectedScope(scope);
+        const automaticPaused=canControl && await readAutomaticSyncPaused(scope.accountId,scope.repository.id);
+        const rateLimit=accountCooldown(entries,scope.accountId);
+        const nextRetryAt=rateLimit>Date.now()?rateLimit:undefined;
         const pending=scope.canProcess && visible.length?await readPendingReferenceUpdate(scope.repository.id):undefined;
         const foreignPending=pending?.accountId!==undefined && pending.accountId!==scope.accountId;
         const projected=visible.map(({id,submission,state,failure,nextAt})=>({id,
             label:`${submission.problemTitle} · ${submission.language} · ${submission.status}`,state,
-            message:syncQueueFailureMessages[failure],nextAt,canRetry:scope.canProcess && !foreignPending && retryableByUser({state,failure,nextAt})}));
+            message:syncQueueFailureMessages[failure],nextAt,canRetry:scope.canProcess && !foreignPending &&
+                nextRetryAt===undefined && retryableByUser({state,failure,nextAt})}));
         const waitingMessage=foreignPending?"An earlier GitHub update is waiting for its original account.":
             !scope.accountId && waitingCount?"Waiting for GitHub authentication.":
             waitingCount?"Some submissions are waiting for their original GitHub account and repository.":
             !scope.canProcess && visible.length?"Select the development test repository to continue.":undefined;
         return {available:true,accountId:scope.accountId,repositoryId:scope.repository?.id,entries:projected,waitingCount,waitingMessage,
+            canControl,automaticPaused,running:!!running,nextRetryAt,
             lastResult:sameQueueDestination(lastCompleted?.scope,scope)?lastCompleted.result:undefined};
     }
 
-    async function retryEntry({id,accountId,repositoryId}){
+    async function setPaused(input){
+        const result=await control(async()=>{
+            const scope=await getScope();
+            if(!matchesRequest(scope,input)){
+                return {message:scopeWarning(scope)};
+            }
+            const {accountId,repositoryId,paused}=input;
+            if(await readAutomaticSyncPaused(accountId,repositoryId)!==paused){
+                await saveAutomaticSyncPaused(accountId,repositoryId,paused);
+                if(paused && manualPass && sameQueueDestination(manualPass.scope,scope)){
+                    manualPass.stopped=true;
+                }
+            }
+            if(paused && !active){
+                await arm().catch(()=>{});
+            }
+            return {automaticPaused:paused};
+        });
+        if(result.automaticPaused!==undefined){
+            notify();
+            if(!result.automaticPaused){
+                void wake();
+            }
+        }
+        return result;
+    }
+
+    function syncNow(input){
+        if(running){
+            return Promise.resolve(busy);
+        }
+        return start(async()=>{
+            const startedAt=Date.now();
+            const snapshot=snapshotSyncQueue();
+            const entries=await snapshot;
+            const scope=await getScope();
+            if(!matchesRequest(scope,input)){
+                return {status:"failed",message:scopeWarning(scope)};
+            }
+            if(!scope.canProcess){
+                return nothing;
+            }
+            const rateLimit=accountCooldown(entries,scope.accountId);
+            if(rateLimit>startedAt){
+                return rateWaiting(rateLimit);
+            }
+            //only work that was eligible when the user clicked belongs to this pass
+            const ids=new Set(entries.filter((entry)=>sameQueueDestination(entry,scope) && dueAt(entry)<=startedAt).map(({id})=>id));
+            return ids.size?drain(undefined,{scope:{accountId:scope.accountId,repository:scope.repository},ids}):nothing;
+        });
+    }
+
+    async function retryEntry(input){
+        const {id}=input;
         const scope=await getScope();
-        const entry=(await readSyncQueue()).find((item)=>item.id===id);
-        if(!scope.canProcess || scope.accountId!==accountId || scope.repository.id!==repositoryId || !sameQueueDestination(entry,scope)){
-            return {status:"failed",message:"Select the original GitHub account and test repository to retry this sample."};
+        const entries=await readSyncQueue();
+        const entry=entries.find((item)=>item.id===id);
+        if(!scope.canProcess || !matchesRequest(scope,input) || !sameQueueDestination(entry,scope)){
+            return {status:"failed",message:scopeWarning(scope)};
+        }
+        const rateLimit=accountCooldown(entries,scope.accountId);
+        if(rateLimit>Date.now()){
+            return {status:"failed",message:"GitHub rate limited synchronization. Wait until the retry deadline.",nextAt:rateLimit};
         }
         if(!retryableByUser(entry)){
             return {status:"failed",message:"This submission is already queued or waiting for its retry deadline."};
         }
+        const pending=await readPendingReferenceUpdate(scope.repository.id);
+        if((pending?.accountId!==undefined && pending.accountId!==scope.accountId) ||
+            (pending?.queueId!==id && entries.some((item)=>item.id===pending?.queueId))){
+            return {status:"failed",message:"Verify the earlier GitHub update before retrying this submission."};
+        }
         await updateSyncEntry(id,{state:"queued",attempts:0,nextAt:undefined,failure:undefined});
         notify();
-        return wake(id);
+        return drain(id,{scope:{accountId:scope.accountId,repository:scope.repository},ids:new Set([id])});
     }
 
-    async function retry(input){
-        const {id}=input;
-        if(retrying.has(id)){
-            return saved;
-        }
-        retrying.add(id);
-        try{
-            return await retryEntry(input);
-        }finally{
-            retrying.delete(id);
-        }
+    function retry(input){
+        return running?Promise.resolve(busy):start(()=>retryEntry(input));
     }
 
-    return {wake,status,retry,resumeAuthentication};
+    return {wake,restore,status,setPaused,syncNow,retry,resumeAuthentication};
 }
