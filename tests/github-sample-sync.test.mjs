@@ -714,6 +714,44 @@ test("never contacts GitHub when the submission cannot be stored",async(context)
     assert.deepEqual(calls,[]);
 });
 
+test("a successful silent authorization probe leaves pending submissions waiting for a connection",async(context)=>{
+    const calls=[];
+    const probeToken="ghu_probe_fixture";
+    context.mock.method(globalThis,"fetch",async(request,options)=>{
+        if(typeof request==="string"){
+            calls.push(new URL(request).pathname);
+            assert.equal(options.method,"POST");
+            if(request.endsWith("/github/start")){
+                return Response.json({clientId:"test-client-id"});
+            }
+            assert.ok(request.endsWith("/github/exchange"));
+            return Response.json({accessToken:probeToken,expiresAt:Date.now()+3600000});
+        }
+        calls.push(new URL(request.url).pathname);
+        assert.equal(request.url,"https://api.github.com/user");
+        assert.equal(request.headers.get("Authorization"),`Bearer ${probeToken}`);
+        return Response.json(user);
+    });
+    const {request,restart,local,sessionData}=await mockWorker(context);
+    const redirectUri=`https://${chrome.runtime.id}.chromiumapp.org/github`;
+    chrome.identity={getRedirectURL:()=>redirectUri,async launchWebAuthFlow({url,interactive}){
+        assert.equal(interactive,false);
+        return `${redirectUri}?code=sample-probe-code&state=${new URL(url).searchParams.get("state")}`;
+    }};
+    assert.equal((await request(pauseMessage(true))).automaticPaused,true);
+    assert.equal((await request(syncMessage())).status,"queued");
+    assert.deepEqual(await request("github.disconnect"),{state:"disconnected"});
+    delete local[`githubAutomaticSyncPaused:${user.id}:${repository.id}`];
+    await restart();
+    const before=structuredClone(queuedEntries(local));
+    const result=await request({type:"github.testSilentAuthorization",expectedAccountId:user.id});
+    assert.equal(result.state,"authorized");
+    assert.equal(sessionData.githubSession,undefined);
+    assert.equal((await request("github.queueStatus")).waitingCount,1);
+    assert.deepEqual(queuedEntries(local),before);
+    assert.deepEqual(calls,["/github/start","/github/exchange","/user"]);
+});
+
 test("stages observed sample metadata independently of GitHub and synchronization queue failures",async(context)=>{
     const calls=mockGitHub(context,{...authRoutes(),[getRef]:()=>new Response(null,{status:409})});
     const {request,restart,local,options,popupSender}=await mockWorker(context);
@@ -1142,6 +1180,28 @@ test("stops remaining writes if the authenticated account changes after writing 
     assert.equal(sessionData.githubSession.user.id,88);
     assert.equal(queuedEntries(local)[0].accountId,user.id);
     assert.equal(queuedEntries(local)[0].state,"blocked");
+});
+
+test("leaves the submission queued when credentials expire before the next GitHub write",async(context)=>{
+    const {request,sessionData,local,clock,alarms}=await mockWorker(context);
+    const expiresAt=sessionData.githubSession.expiresAt;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [postTree]:()=>{
+            clock.now=expiresAt;
+            return Response.json({sha:newTree},{status:201});
+        }
+    });
+    assertFailed(await request(syncMessage()),/waiting for GitHub authentication/i);
+    assert.deepEqual(writeCalls(calls),[postTree]);
+    assert.equal(sessionData.githubSession,undefined);
+    assert.match((await request("github.status")).message,/expired/i);
+    assert.equal(queuedEntries(local).length,1);
+    assert.equal(queuedEntries(local)[0].accountId,user.id);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
+    assert.equal(queuedEntries(local)[0].failure,"authentication");
+    assert.equal(local[pendingKey],undefined);
+    assert.equal(alarms.has(alarmName),false);
 });
 
 test("keeps a protected branch rejection for a deliberate retry and clears its pending update",async(context)=>{

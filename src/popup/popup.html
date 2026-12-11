@@ -87,6 +87,15 @@
         <a id="github-created-repository" target="_blank" rel="noopener noreferrer" hidden></a>
       </div>
       <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
+      <details id="github-silent-auth" hidden>
+        <summary>Silent authorization test (development)</summary>
+        <form id="github-silent-auth-form">
+          <label for="github-silent-auth-account">Expected GitHub user ID</label>
+          <input id="github-silent-auth-account" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" required autocomplete="off">
+          <button id="github-silent-auth-run" type="submit">Test silent authorization</button>
+          <p id="github-silent-auth-status" role="status"></p>
+        </form>
+      </details>
     </main>
   </body>
 </html>

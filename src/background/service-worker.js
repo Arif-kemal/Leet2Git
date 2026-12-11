@@ -21,6 +21,7 @@ const syncSelectionChanged="The selected repository changed. Refresh repositorie
 let storageReady;
 let repositoryStorageReady;
 let currentAction;
+let silentAuthorizationProbe;
 let creationPending=false;
 let verifiedAt;
 let lastError;
@@ -143,6 +144,24 @@ async function updateConnection(action){
     objectCache.clear();
     verifiedAt=Date.now();
     return connected(authorized.user);
+}
+
+async function testSilentAuthorization(expectedAccountId){
+    if(!await isDevelopmentInstallation()){
+        return {state:"unavailable",message:"Silent authorization testing is available in unpacked development installations only."};
+    }
+    if(silentAuthorizationProbe || currentAction?.name==="github.connect"){
+        return {state:"busy",message:"Wait for the current GitHub authorization to finish."};
+    }
+    //keep the probe result separate from the connection and queue
+    silentAuthorizationProbe=authorizeGitHub({interactive:false}).then(({user})=>{
+        if(user.id!==expectedAccountId){
+            return {state:"accountMismatch",message:`GitHub returned ${user.login} (ID ${user.id}). Expected ID ${expectedAccountId}.`};
+        }
+        return {state:"authorized",message:`Silent authorization succeeded for ${user.login}. The probe discarded the token.`};
+    },(error)=>({state:"failed",message:error instanceof GitHubAuthError?error.message:"The silent authorization test could not finish."}))
+        .finally(()=>{silentAuthorizationProbe=undefined;});
+    return silentAuthorizationProbe;
 }
 
 async function loadRepositories(session,operation){
@@ -274,7 +293,7 @@ async function updateRepositories(operation){
     if(selected){
         result.readmeIndexEnabled=!!await readReadmeIndexSetting(accountId,selected.id);
     }
-    if(isSampleRepository(selected) && await sampleSyncEnabled()){
+    if(isSampleRepository(selected) && await isDevelopmentInstallation()){
         result.sampleSyncOptions=sampleOptions;
         result.learningNotesEnabled=await readLearningNotesEnabled(accountId,selected.id);
         result.statisticsEnabled=await statistics.enabled(accountId,true).catch(()=>undefined);
@@ -305,7 +324,7 @@ async function setReadmeIndex({accountId,repositoryId,enabled}){
 }
 
 async function setLearningNotes({accountId,repositoryId,enabled}){
-    if(!await sampleSyncEnabled()){
+    if(!await isDevelopmentInstallation()){
         return {message:"Sample notes are available in unpacked development installations only."};
     }
     await prepareSessionStorage();
@@ -329,7 +348,7 @@ function isSampleRepository(repository){
     return `${repository?.owner}/${repository?.name}`.toLowerCase()===sampleRepository.toLowerCase();
 }
 
-async function sampleSyncEnabled(){
+async function isDevelopmentInstallation(){
     const extension=await chrome.management?.getSelf().catch(()=>undefined);
     return extension?.installType==="development";
 }
@@ -352,7 +371,7 @@ async function readQueueScope(){
     }
     const accountId=session.user.id;
     const repository=await readSelectedRepository(accountId);
-    return {accountId,repository,session,canProcess:isSampleRepository(repository) && await sampleSyncEnabled()};
+    return {accountId,repository,session,canProcess:isSampleRepository(repository) && await isDevelopmentInstallation()};
 }
 
 async function sampleStatistics({accountId,repositoryId,enabled}){
@@ -378,7 +397,7 @@ function sampleQueueFailure(error){
 }
 
 async function enqueueSample({accountId,repositoryId,submission}){
-    if(!await sampleSyncEnabled()){
+    if(!await isDevelopmentInstallation()){
         return {status:"failed",message:"Sample synchronization is available in unpacked development installations only."};
     }
     await prepareSessionStorage();
@@ -417,7 +436,7 @@ async function enqueueVerifiedSample({accountId,repository,submission}){
 }
 
 async function openSampleNotes({accountId,repositoryId,defaultBranch,submission}){
-    if(!await sampleSyncEnabled()){
+    if(!await isDevelopmentInstallation()){
         return {status:"failed",message:"Sample notes are available in unpacked development installations only."};
     }
     await prepareSessionStorage();
@@ -498,6 +517,10 @@ async function executeSyncEntry({entry,pending}){
 }
 
 function runAction(action,input){
+    if(action==="github.connect" && silentAuthorizationProbe){
+        //the local backend keeps one active authorization attempt
+        return silentAuthorizationProbe.then(()=>runAction(action,input));
+    }
     const selection=action==="github.selectRepository"?input:undefined;
     const creation=action==="github.createRepository"?input:undefined;
     const queueAttempt=action==="github.processSyncEntry";
@@ -598,7 +621,7 @@ chrome.alarms?.onAlarm.addListener(({name})=>{
 });
 
 async function recoverDevelopmentWork(){
-    if(!await sampleSyncEnabled()){
+    if(!await isDevelopmentInstallation()){
         return;
     }
     await prepareRepositoryStorage();
@@ -622,6 +645,15 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         return;
     }
     const action=typeof message==="string"?message:message?.type;
+    if(action==="github.testSilentAuthorization"){
+        const {expectedAccountId}=message;
+        if(!Number.isSafeInteger(expectedAccountId) || expectedAccountId<=0){
+            return;
+        }
+        testSilentAuthorization(expectedAccountId).catch(()=>({state:"failed",message:"The silent authorization test could not finish."}))
+            .then(sendResponse);
+        return true;
+    }
     if(message==="github.queueStatus"){
         processor.status().catch(()=>({available:false})).then(sendResponse);
         return true;

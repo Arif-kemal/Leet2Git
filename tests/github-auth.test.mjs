@@ -11,14 +11,16 @@ const code="test-authorization-code";
 const accessToken="ghu_mock_access";
 const user={id:42,login:"test-user"};
 
-function approvedCallback({url,interactive}){
+function approvedCallback({url,interactive},expectedInteractive=true){
     const authorizationUrl=new URL(url);
-    assert.equal(interactive,true);
+    assert.equal(interactive,expectedInteractive);
     assert.equal(authorizationUrl.origin+authorizationUrl.pathname,"https://github.com/login/oauth/authorize");
     assert.equal(authorizationUrl.searchParams.get("client_id"),"test-client-id");
     assert.equal(authorizationUrl.searchParams.get("code_challenge_method"),"S256");
     assert.equal(authorizationUrl.searchParams.get("scope"),"offline_access");
     assert.equal(authorizationUrl.searchParams.get("redirect_uri"),redirectUri);
+    assert.deepEqual([...authorizationUrl.searchParams.keys()].sort(),
+        ["client_id","code_challenge","code_challenge_method","redirect_uri","scope","state"]);
     return `${redirectUri}?code=${code}&state=${authorizationUrl.searchParams.get("state")}`;
 }
 
@@ -137,9 +139,13 @@ test("rejects a malformed authenticated user response",async(context)=>{
 
 let workerNumber=0;
 
-async function mockWorker(chrome,sessions){
+async function mockWorker(chrome,sessions,installType){
     let listener;
     const accessLevels=[];
+    const notifications=[];
+    if(installType){
+        chrome.management={getSelf:async()=>({installType})};
+    }
     chrome.storage={session:{
         async setAccessLevel({accessLevel}){accessLevels.push(accessLevel);},
         async get(key){return {[key]:sessions[key]};},
@@ -150,7 +156,7 @@ async function mockWorker(chrome,sessions){
         id:extensionId,
         getURL:(path)=>`${extensionOrigin}/${path}`,
         onMessage:{addListener:(callback)=>{listener=callback;}},
-        sendMessage:async()=>{}
+        sendMessage:async(message)=>{notifications.push(message);}
     };
     await import(`../src/background/service-worker.js?test=${++workerNumber}`);
     const popupSender={id:extensionId,url:chrome.runtime.getURL("src/popup/popup.html"),origin:extensionOrigin};
@@ -161,7 +167,11 @@ async function mockWorker(chrome,sessions){
             }
         });
     }
-    return {request,popupSender,accessLevels};
+    return {request,popupSender,accessLevels,notifications};
+}
+
+function silentProbe(expectedAccountId=user.id){
+    return {type:"github.testSilentAuthorization",expectedAccountId};
 }
 
 test("shares one authorization across popup requests and exposes only the verified username",async(context)=>{
@@ -248,4 +258,136 @@ test("clears a saved token after GitHub reports it as invalid",async(context)=>{
     assert.equal(status.state,"error");
     assert.match(status.message,/no longer valid/);
     assert.deepEqual(sessions,{});
+});
+
+test("probes a matching GitHub account after restart without reconnecting or saving a token",async(context)=>{
+    const chrome=mockChrome(context,(options)=>approvedCallback(options,false));
+    const fetchMock=mockAuthFetch(context);
+    const sessions={};
+    const {request,notifications}=await mockWorker(chrome,sessions,"development");
+    assert.deepEqual(await request("github.status"),{state:"disconnected"});
+    assert.equal(fetchMock.mock.callCount(),0);
+    const result=await request(silentProbe());
+    assert.equal(result.state,"authorized");
+    assert.match(result.message,/test-user/);
+    assert.doesNotMatch(JSON.stringify(result),/ghu_|test-authorization-code/);
+    assert.deepEqual(await request("github.status"),{state:"disconnected"});
+    assert.deepEqual(notifications,[]);
+    assert.deepEqual(sessions,{});
+    assert.equal(fetchMock.mock.callCount(),3);
+    const started=JSON.parse(fetchMock.mock.calls[0].arguments[1].body);
+    const exchanged=JSON.parse(fetchMock.mock.calls[1].arguments[1].body);
+    assert.equal(await createPkceChallenge(exchanged.codeVerifier),started.codeChallenge);
+    assert.equal(exchanged.state,started.state);
+});
+
+test("preserves an existing session and rejects a different verified GitHub account",async(context)=>{
+    const chrome=mockChrome(context,(options)=>approvedCallback(options,false));
+    mockAuthFetch(context);
+    const session={accessToken:"ghu_original_session",expiresAt:Date.now()+3600000,user:{id:99,login:"original-user"}};
+    const sessions={githubSession:session};
+    const {request,notifications}=await mockWorker(chrome,sessions,"development");
+    const mismatch=await request(silentProbe(session.user.id));
+    assert.equal(mismatch.state,"accountMismatch");
+    assert.match(mismatch.message,/test-user \(ID 42\).*Expected ID 99/);
+    assert.doesNotMatch(JSON.stringify(mismatch),/ghu_|test-authorization-code/);
+    assert.equal((await request(silentProbe())).state,"authorized");
+    assert.deepEqual(sessions,{githubSession:session});
+    assert.deepEqual(notifications,[]);
+});
+
+test("leaves an explicitly disconnected account disconnected after a successful probe",async(context)=>{
+    const chrome=mockChrome(context,(options)=>approvedCallback(options,false));
+    const fetchMock=mockAuthFetch(context);
+    const sessions={githubSession:{accessToken,expiresAt:Date.now()+3600000,user}};
+    const {request,notifications}=await mockWorker(chrome,sessions,"development");
+    assert.deepEqual(await request("github.disconnect"),{state:"disconnected"});
+    assert.equal(fetchMock.mock.callCount(),0);
+    const before=notifications.length;
+    assert.equal((await request(silentProbe())).state,"authorized");
+    assert.deepEqual(await request("github.status"),{state:"disconnected"});
+    assert.equal(notifications.length,before);
+    assert.deepEqual(sessions,{});
+});
+
+for(const scenario of ["signed out","app not authorized","interaction required","multiple accounts need a picker"]){
+    test(`stops a silent probe without fallback when ${scenario}`,async(context)=>{
+        const launch=context.mock.fn(async({interactive})=>{
+            assert.equal(interactive,false);
+            throw new Error(`raw browser detail for ${scenario}`);
+        });
+        const chrome=mockChrome(context,launch);
+        const fetchMock=mockAuthFetch(context);
+        const sessions={};
+        const {request}=await mockWorker(chrome,sessions,"development");
+        const result=await request(silentProbe());
+        assert.equal(result.state,"failed");
+        assert.match(result.message,/may require interaction/);
+        assert.doesNotMatch(result.message,/raw browser detail/);
+        assert.equal(launch.mock.callCount(),1);
+        assert.equal(fetchMock.mock.callCount(),1);
+        assert.deepEqual(sessions,{});
+    });
+}
+
+test("rejects a silent callback with mismatched state before token exchange",async(context)=>{
+    const chrome=mockChrome(context,({interactive})=>{
+        assert.equal(interactive,false);
+        return `${redirectUri}?code=${code}&state=unexpected`;
+    });
+    const fetchMock=mockAuthFetch(context);
+    const {request}=await mockWorker(chrome,{},"development");
+    const result=await request(silentProbe());
+    assert.equal(result.state,"failed");
+    assert.match(result.message,/could not be verified/);
+    assert.equal(fetchMock.mock.callCount(),1);
+});
+
+test("reports an unavailable backend without launching Chrome authorization",async(context)=>{
+    const launch=context.mock.fn();
+    const chrome=mockChrome(context,launch);
+    const fetchMock=context.mock.method(globalThis,"fetch",async()=>{throw new Error("raw loopback error");});
+    const {request}=await mockWorker(chrome,{},"development");
+    const result=await request(silentProbe());
+    assert.equal(result.state,"failed");
+    assert.match(result.message,/local authentication backend did not respond/);
+    assert.doesNotMatch(result.message,/raw loopback error/);
+    assert.equal(fetchMock.mock.callCount(),1);
+    assert.equal(launch.mock.callCount(),0);
+});
+
+test("blocks packaged, untrusted, and invalid silent probe requests before any network calls",async(context)=>{
+    const chrome=mockChrome(context);
+    const fetchMock=mockAuthFetch(context);
+    const {request,popupSender}=await mockWorker(chrome,{},"normal");
+    assert.equal((await request(silentProbe())).state,"unavailable");
+    assert.equal(await request(silentProbe(),{...popupSender,frameId:1}),undefined);
+    assert.equal(await request(silentProbe("42")),undefined);
+    assert.equal(await request(silentProbe(0)),undefined);
+    assert.equal(fetchMock.mock.callCount(),0);
+});
+
+test("keeps interactive and silent requests from sharing a backend attempt",async(context)=>{
+    const started=Promise.withResolvers();
+    const release=Promise.withResolvers();
+    const launch=context.mock.fn(async(options)=>{
+        if(!options.interactive){
+            started.resolve();
+            await release.promise;
+        }
+        return approvedCallback(options,options.interactive);
+    });
+    const chrome=mockChrome(context,launch);
+    const fetchMock=mockAuthFetch(context);
+    const {request}=await mockWorker(chrome,{},"development");
+    const probe=request(silentProbe());
+    await started.promise;
+    assert.equal((await request(silentProbe())).state,"busy");
+    const interactive=request("github.connect");
+    assert.deepEqual(await request("github.status"),{state:"disconnected"});
+    assert.equal(fetchMock.mock.callCount(),1);
+    release.resolve();
+    assert.equal((await probe).state,"authorized");
+    assert.deepEqual(await interactive,{state:"connected",username:user.login});
+    assert.deepEqual(launch.mock.calls.map(({arguments:[options]})=>options.interactive),[false,true]);
 });

@@ -19,7 +19,7 @@ const codeVerifier="b".repeat(43);
 const codeChallenge=await createPkceChallenge(codeVerifier);
 const attempt={state,codeChallenge,redirectUri};
 const exchange={state,codeVerifier,redirectUri,code:"test-authorization-code"};
-const token={access_token:"ghu_mock_access",token_type:"bearer",expires_in:28800,refresh_token:"mock-refresh-token"};
+const token={access_token:"ghu_mock_access",token_type:"bearer",expires_in:28800,refresh_token:"ghr_mock_refresh",refresh_token_expires_in:15897600};
 
 function send(server,url,data,{method="POST",headers={},chunks}={}){
     const body=typeof data==="string"?data:JSON.stringify(data);
@@ -89,6 +89,8 @@ test("restricts backend routes, methods, and request content type",async(context
     assert.equal(wrongMethod.status,405);
     assert.equal(wrongMethod.headers.Allow,"POST");
     assert.equal((await send(server,"/github/exchange?other=value",exchange)).status,404);
+    assert.equal((await send(server,"/github/refresh",{refreshToken:"ghr_fixture"})).status,404);
+    assert.equal((await send(server,"/github/revoke",{accessToken:"ghu_fixture"})).status,404);
     assert.equal((await send(server,"/github/exchange",exchange,{headers:{"content-type":"text/plain"}})).status,415);
     assert.equal(fetchMock.mock.callCount(),0);
 });
@@ -182,6 +184,15 @@ test("rejects a token response without a valid expiration",async(context)=>{
     const result=await send(server,"/github/exchange",exchange);
     assert.equal(result.status,502);
     assert.deepEqual(result.body,{error:"GitHub did not return an expiring user access token."});
+});
+
+test("rejects a code exchange without the complete refresh credential",async(context)=>{
+    context.mock.method(globalThis,"fetch",async()=>Response.json({...token,refresh_token:"invalid-refresh-token"}));
+    const server=createAuthServer(env);
+    await send(server,"/github/start",attempt);
+    const result=await send(server,"/github/exchange",exchange);
+    assert.equal(result.status,502);
+    assert.deepEqual(result.body,{error:"GitHub token exchange failed."});
 });
 
 test("handles upstream HTTP failures and timeouts with a generic response",async(context)=>{

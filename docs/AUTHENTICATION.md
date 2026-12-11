@@ -30,7 +30,7 @@ node --env-file="$HOME/.config/leet2git/auth.env" dev/auth-server.mjs
 
 If the backend says the loopback address is already in use, use the existing Leet2Git backend or stop the process occupying that port before starting another one.
 
-The authorization request uses `offline_access` to ask for an expiring GitHub App user token. The local backend requires an expiry in GitHub's response and discards the refresh token. Keep the environment file private and outside any extension package. [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+The authorization request uses `offline_access` to ask for an expiring GitHub App user token. The local backend validates both tokens and both expirations, returns the expiring access token to the extension, and discards the refresh token. Keep the environment file private and outside any extension package. [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) · [Token lifecycle and Chrome regression checks](TOKEN-LIFECYCLE.md)
 
 ## Test in Chrome
 
@@ -42,6 +42,8 @@ The authorization request uses `offline_access` to ask for an expiring GitHub Ap
 6. Stop the local backend and try **Connect GitHub**. Verify that the popup points you to the backend. Restart it and retry.
 
 **Disconnect locally** clears this browser's Leet2Git session. GitHub manages revocation separately under **Settings → Applications → Authorized GitHub Apps**. [GitHub guidance on reviewing authorized Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps)
+
+See the [silent authorization design note and Chrome checks](SILENT-AUTHENTICATION.md) for the unpacked-only probe, its observations, and the account-based tests.
 
 ## Test repository selection in Chrome
 

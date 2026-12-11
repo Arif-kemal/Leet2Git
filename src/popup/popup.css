@@ -80,7 +80,8 @@ select {
 #github-create-repository-options,
 #github-readme-index,
 #github-sample-sync,
-#github-sync-queue {
+#github-sync-queue,
+#github-silent-auth {
   margin-top: 0.75rem;
 }
 

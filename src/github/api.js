@@ -28,7 +28,7 @@ function retryAfter(headers){
     return retryAt===undefined?{}:{retryAt};
 }
 
-function retryTiming(response){
+export function retryTiming(response){
     const {status,headers}=response;
     if(status!==403 && status!==408 && status!==429 && status<500){
         return {};

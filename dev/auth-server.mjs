@@ -1,5 +1,6 @@
 import {createServer} from "node:http";
-import {authBackendUrl,authorizationLifetime,createPkceChallenge,isAuthorizationCode,isClientId,isGitHubUserToken,isOAuthValue} from "../src/github/oauth.js";
+import {authBackendUrl,authorizationLifetime,createPkceChallenge,isAuthorizationCode,isOAuthValue} from "../src/github/oauth.js";
+import {exchangeGitHubAuthorizationCode,isGitHubAppCredentials} from "../src/github/token-lifecycle.js";
 
 const address=new URL(authBackendUrl);
 const maxBodyBytes=2048;
@@ -10,7 +11,7 @@ function readConfig(env){
     const origin=env.LEET2GIT_EXTENSION_ORIGIN;
     const redirectUri=env.LEET2GIT_REDIRECT_URI;
     const extensionId=/^chrome-extension:\/\/([a-p]{32})$/.exec(origin)?.[1];
-    if(!isClientId(clientId) || typeof clientSecret!=="string" || !/^[!-~]{1,512}$/.test(clientSecret)){
+    if(!isGitHubAppCredentials({clientId,clientSecret})){
         throw new Error("Set the GitHub App Client ID and Client Secret in the backend environment.");
     }
     if(!extensionId || redirectUri!==`https://${extensionId}.chromiumapp.org/github`){
@@ -45,38 +46,19 @@ async function readBody(request){
     return {data:JSON.parse(Buffer.concat(chunks).toString("utf8"))};
 }
 
-async function exchangeWithGitHub(response,{clientId,clientSecret,redirectUri},{code,codeVerifier}){
-    const startedAt=Date.now();
-    let token;
+async function exchangeWithGitHub(response,config,authorization){
     try{
-        const upstream=await fetch("https://github.com/login/oauth/access_token",{
-            method:"POST",
-            headers:{Accept:"application/json"},
-            body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,redirect_uri:redirectUri,code,code_verifier:codeVerifier}),
-            redirect:"error",
-            signal:AbortSignal.timeout(8000)
-        });
-        if(!upstream.ok){
-            await upstream.body?.cancel().catch(()=>{});
-            return sendJson(response,502,{error:"GitHub token exchange failed."});
+        const {accessToken,expiresAt}=await exchangeGitHubAuthorizationCode(config,authorization);
+        return sendJson(response,200,{accessToken,expiresAt});
+    }catch(error){
+        if(error.code==="authorizationCodeRejected"){
+            return sendJson(response,422,{error:"GitHub rejected the authorization code."});
         }
-        token=await upstream.json();
-    }catch{
+        if(error.code==="invalidExpiration"){
+            return sendJson(response,502,{error:"GitHub did not return an expiring user access token."});
+        }
         return sendJson(response,502,{error:"GitHub token exchange failed."});
     }
-    if(token?.error==="bad_verification_code"){
-        return sendJson(response,422,{error:"GitHub rejected the authorization code."});
-    }
-    if(!token || Object.hasOwn(token,"error") || !isGitHubUserToken(token.access_token) ||
-        typeof token.token_type!=="string" || token.token_type.toLowerCase()!=="bearer"){
-        return sendJson(response,502,{error:"GitHub token exchange failed."});
-    }
-    const expiresIn=token.expires_in;
-    if(!Number.isSafeInteger(expiresIn) || expiresIn<=0 || expiresIn>28800 || expiresIn*1000<=Date.now()-startedAt){
-        return sendJson(response,502,{error:"GitHub did not return an expiring user access token."});
-    }
-    const expiresAt=startedAt+expiresIn*1000;
-    return sendJson(response,200,{accessToken:token.access_token,expiresAt});
 }
 
 export function createAuthServer(env=process.env){

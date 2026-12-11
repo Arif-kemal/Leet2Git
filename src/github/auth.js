@@ -81,7 +81,7 @@ export async function getGitHubUser(accessToken){
     return {id:user.id,login:user.login};
 }
 
-export async function authorizeGitHub(){
+export async function authorizeGitHub({interactive=true}={}){
     const redirectUri=chrome.identity.getRedirectURL("github");
     const state=randomOAuthValue();
     const codeVerifier=randomOAuthValue();
@@ -102,10 +102,14 @@ export async function authorizeGitHub(){
         code_challenge_method:"S256"
     }).toString();
     let callbackUrl;
+    const silentFailure="Chrome did not complete silent GitHub authorization. GitHub may require interaction, or the page may not have loaded.";
     try{
-        callbackUrl=await chrome.identity.launchWebAuthFlow({url:url.href,interactive:true});
+        callbackUrl=await chrome.identity.launchWebAuthFlow({url:url.href,interactive});
     }catch{
-        throw new GitHubAuthError("GitHub sign-in was canceled or interrupted. Try connecting again.");
+        throw new GitHubAuthError(interactive?"GitHub sign-in was canceled or interrupted. Try connecting again.":silentFailure);
+    }
+    if(!interactive && !callbackUrl){
+        throw new GitHubAuthError(silentFailure);
     }
     const code=readAuthorizationCode(callbackUrl,{redirectUri,state,expiresAt});
     const exchange=await postToBackend("/github/exchange",{redirectUri,state,code,codeVerifier});

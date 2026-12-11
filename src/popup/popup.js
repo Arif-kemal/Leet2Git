@@ -4,6 +4,11 @@ const githubStatus=document.getElementById("github-status");
 const githubError=document.getElementById("github-error");
 const connectButton=document.getElementById("github-connect");
 const disconnectButton=document.getElementById("github-disconnect");
+const silentAuthOptions=document.getElementById("github-silent-auth");
+const silentAuthForm=document.getElementById("github-silent-auth-form");
+const silentAuthAccount=document.getElementById("github-silent-auth-account");
+const silentAuthButton=document.getElementById("github-silent-auth-run");
+const silentAuthStatus=document.getElementById("github-silent-auth-status");
 const repositorySection=document.getElementById("github-repositories");
 const selectedRepository=document.getElementById("github-selected-repository");
 const repositoryStatus=document.getElementById("github-repository-status");
@@ -682,6 +687,28 @@ async function updateConnection(action){
         showConnection(status??{state:"error",message:"Leet2Git could not check the connection. Try again."});
     }
 }
+
+silentAuthForm.addEventListener("submit",async(event)=>{
+    event.preventDefault();
+    if(silentAuthOptions.hidden || silentAuthButton.disabled){
+        return;
+    }
+    const expectedAccountId=Number(silentAuthAccount.value);
+    if(!Number.isSafeInteger(expectedAccountId) || expectedAccountId<=0){
+        silentAuthStatus.textContent="Enter a valid numeric GitHub user ID.";
+        return;
+    }
+    silentAuthButton.disabled=true;
+    silentAuthAccount.disabled=true;
+    silentAuthStatus.textContent="Testing silent GitHub authorization…";
+    const result=await chrome.runtime.sendMessage({type:"github.testSilentAuthorization",expectedAccountId}).catch(()=>undefined);
+    silentAuthStatus.textContent=result?.message??"The silent authorization test could not finish.";
+    silentAuthButton.disabled=false;
+    silentAuthAccount.disabled=false;
+});
+chrome.management?.getSelf().then(({installType})=>{
+    silentAuthOptions.hidden=installType!=="development";
+}).catch(()=>{});
 
 connectButton.addEventListener("click",()=>updateConnection(connectAction));
 disconnectButton.addEventListener("click",()=>updateConnection("github.disconnect"));
