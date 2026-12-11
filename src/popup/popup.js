@@ -5,6 +5,7 @@ const disconnectButton=document.getElementById("github-disconnect");
 const repositorySection=document.getElementById("github-repositories");
 const selectedRepository=document.getElementById("github-selected-repository");
 const repositoryStatus=document.getElementById("github-repository-status");
+const repositoryAccessHint=document.getElementById("github-repository-access-hint");
 const repositoryPicker=document.getElementById("github-repository-picker");
 const repositorySelect=document.getElementById("github-repository");
 const selectRepositoryButton=document.getElementById("github-select-repository");
@@ -13,18 +14,26 @@ let connectAction="github.connect";
 let latestRequest=0;
 let latestRepositoryRequest=0;
 let repositoryAccountId;
+let activeRepositoryId;
 
 function resetRepositoryOptions(){
     repositoryAccountId=undefined;
+    activeRepositoryId=undefined;
+    repositoryAccessHint.hidden=true;
     repositoryPicker.hidden=true;
     selectRepositoryButton.hidden=true;
     selectedRepository.textContent="";
     repositorySelect.replaceChildren();
 }
 
+function updateSelectRepositoryButton(){
+    selectRepositoryButton.disabled=repositorySelect.disabled || Number(repositorySelect.value)===activeRepositoryId;
+}
+
 async function updateRepositories(message){
     const request=++latestRepositoryRequest;
-    repositoryStatus.textContent=message?.type==="github.selectRepository"?"Saving repository selection…":"Loading repositories…";
+    const selecting=message?.type==="github.selectRepository";
+    repositoryStatus.textContent=selecting?"Saving repository selection…":"Loading repositories…";
     repositorySelect.disabled=true;
     selectRepositoryButton.disabled=true;
     refreshRepositoriesButton.disabled=true;
@@ -49,6 +58,8 @@ async function updateRepositories(message){
     }
 
     const {repositories,selected,selectionUnavailable}=result;
+    const successMessage=selecting?"Repository selected successfully":message==="github.refreshRepositories"?"Repositories refreshed":"";
+    repositoryStatus.textContent=result.message??successMessage;
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
     }else if(selectionUnavailable){
@@ -57,11 +68,12 @@ async function updateRepositories(message){
         selectedRepository.textContent="No repository selected.";
     }
     if(repositories.length===0){
-        repositoryStatus.textContent="Grant Leet2Git access to a repository you can write to, then refresh.";
+        repositoryAccessHint.hidden=false;
         return;
     }
 
     repositoryAccountId=result.accountId;
+    activeRepositoryId=selected?.id;
     const options=document.createDocumentFragment();
     for(const {id,owner,name,visibility} of repositories){
         const option=document.createElement("option");
@@ -74,8 +86,7 @@ async function updateRepositories(message){
     repositoryPicker.hidden=false;
     repositorySelect.disabled=false;
     selectRepositoryButton.hidden=false;
-    selectRepositoryButton.disabled=false;
-    repositoryStatus.textContent=result.message??"";
+    updateSelectRepositoryButton();
 }
 
 function showConnection({state,username,message,canDisconnect}){
@@ -129,6 +140,7 @@ async function updateConnection(action){
 connectButton.addEventListener("click",()=>updateConnection(connectAction));
 disconnectButton.addEventListener("click",()=>updateConnection("github.disconnect"));
 refreshRepositoriesButton.addEventListener("click",()=>updateRepositories("github.refreshRepositories"));
+repositorySelect.addEventListener("change",updateSelectRepositoryButton);
 selectRepositoryButton.addEventListener("click",()=>updateRepositories({
     type:"github.selectRepository",
     repositoryId:Number(repositorySelect.value),

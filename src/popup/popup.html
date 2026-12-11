@@ -14,7 +14,10 @@
       <button id="github-connect" type="button" disabled>Connect GitHub</button>
       <section id="github-repositories" aria-label="GitHub repositories" hidden>
         <p id="github-selected-repository"></p>
-        <p id="github-repository-status" role="status"></p>
+        <div role="status">
+          <p id="github-repository-status"></p>
+          <p id="github-repository-access-hint" hidden>Grant Leet2Git access to a repository you can write to, then refresh.</p>
+        </div>
         <label id="github-repository-picker" hidden>
           Available repositories
           <select id="github-repository"></select>
