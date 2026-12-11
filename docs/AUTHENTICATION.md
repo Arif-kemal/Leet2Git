@@ -111,6 +111,15 @@ The queue has a limit of 50 entries and 2 MiB of UTF-8 JSON, including room for 
 
 Temporary failures get up to three automatic retries after the initial attempt, with delays of one, two, and four minutes. GitHub's valid retry headers can require a longer wait. An ambiguous attempt uses its next eligible slot to verify the old reference update. A confirmed absent commit can be retried in a separate slot. Blocked entries and entries that reach the automatic limit remain stored for review. A one-shot `alarms` wakeup handles deadlines and interrupted processing. Chrome can deliver an alarm later than its scheduled time. [Chrome alarms](https://developer.chrome.com/docs/extensions/reference/api/alarms) · [GitHub rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
+## Test caching and repository isolation in Chrome
+
+1. Start the backend, reload the unpacked extension in `chrome://extensions`, and connect GitHub. Refresh repositories with both `Arif-kemal/Leet2Git-Creation-Test` and a second accessible repository in view. Select the test repository as A. Use the other repository only for the selection check as B.
+2. On A, sync a development sample. Repeat the same sample while the extension worker is still active. Check for **Nothing to update** and verify that the duplicate added no commit. You can repeat after reloading and reconnecting to check the same result with a fresh worker.
+3. Refresh the picker while online, then disconnect from the network. While the recent selection and list are still visible, enqueue a different test sample on A. When the queue displays **Retry scheduled**, use the picker to select B before that deadline. Restore the network and allow the deadline to pass.
+4. Verify that the queue shows a submission waiting for its original repository and that B's branch history gained no Leet2Git commit. Select A again and confirm the queue completes. Check A's history for the submission's commit or **Nothing to update** if the fixture was already present.
+
+For reproducible API counts, run the mocked benchmark instead of comparing Chrome wall-clock times. [Benchmark and measured results](PERFORMANCE.md)
+
 ## Run automated tests
 
 The Node.js suite mocks network requests and the Chrome APIs used by the service worker.

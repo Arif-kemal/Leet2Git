@@ -1,5 +1,6 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
+import {createGitObjectCache} from "../github/git-object-cache.js";
 import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
 import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
@@ -22,6 +23,7 @@ let creationPending=false;
 let verifiedAt;
 let lastError;
 let repositoryCache;
+const objectCache=createGitObjectCache();
 
 function queueChanged(){
     chrome.runtime.sendMessage("github.queueChanged").catch(()=>{});
@@ -43,6 +45,7 @@ async function forgetSession(){
     await clearGitHubSession();
     verifiedAt=undefined;
     repositoryCache=undefined;
+    objectCache.clear();
 }
 
 async function isCurrentSession(session){
@@ -51,6 +54,7 @@ async function isCurrentSession(session){
         current.expiresAt!==session.expiresAt){
         verifiedAt=undefined;
         repositoryCache=undefined;
+        objectCache.clear();
         return false;
     }
     if(session.expiresAt<=Date.now()){
@@ -133,6 +137,7 @@ async function updateConnection(action){
     const authorized=await authorizeGitHub();
     await saveGitHubSession(authorized);
     repositoryCache=undefined;
+    objectCache.clear();
     verifiedAt=Date.now();
     return connected(authorized.user);
 }
@@ -365,7 +370,7 @@ async function executeSyncEntry({entry,pending}){
     }
     const {session}=scope;
     try{
-        return await synchronizeQueuedSubmission({entry,pending,session,
+        return await synchronizeQueuedSubmission({entry,pending,session,objectCache,
             checkDestination:async()=>{
                 const repository=await readSelectedRepository(entry.accountId);
                 if(!sameQueueDestination(entry,{accountId:entry.accountId,repository})){
@@ -386,6 +391,7 @@ async function executeSyncEntry({entry,pending}){
     }catch(error){
         if(error.code==="repositoryAccess" || error.status===403 || error.status===404){
             repositoryCache=undefined;
+            objectCache.clear();
         }
         throw error;
     }

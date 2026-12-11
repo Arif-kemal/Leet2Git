@@ -53,7 +53,7 @@ function commitResult(commitSha,{indexUpdated,indexWarning},verifiedPrevious=fal
         ...(indexUpdated?{indexUpdated:true}:{}),...(indexWarning?{indexWarning}:{})};
 }
 
-export async function synchronizeQueuedSubmission({entry,pending,session,checkDestination,onUnauthorized}){
+export async function synchronizeQueuedSubmission({entry,pending,session,objectCache,checkDestination,onUnauthorized}){
     const {accountId,repository:{id:repositoryId},submission}=entry;
     let recorded;
     async function checkScope(){
@@ -95,7 +95,7 @@ export async function synchronizeQueuedSubmission({entry,pending,session,checkDe
         }
         const approvalId=indexApprovalId(indexSetting);
         const result=await synchronizeManagedSubmission({
-            accessToken,repository,submission,
+            accessToken,repository,submission,objectCache:objectCache?.scope(accountId,repositoryId),
             commitMessage:`Sync sample ${submission.problemTitle} (${submission.language}, ${submission.status})`,
             readmeIndex:indexSetting?{allowInitialize:!!approvalId,verifiedHead:indexSetting.verifiedHead}:undefined,
             beforeWrite:checkScope,

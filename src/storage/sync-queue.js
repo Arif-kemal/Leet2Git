@@ -157,6 +157,23 @@ export function readSyncQueue(){
     return pendingMutation.then(readStoredQueue);
 }
 
+export function resumeQueuedAuthentication(accountId){
+    if(!positiveId(accountId)){
+        return Promise.resolve(false);
+    }
+    return modifyQueue((entries)=>{
+        let changed=false;
+        for(const [index,entry] of entries.entries()){
+            if(entry.accountId===accountId && entry.failure==="authentication"){
+                const {nextAt,failure,...saved}=entry;
+                entries[index]={...saved,state:"queued",attempts:0};
+                changed=true;
+            }
+        }
+        return {value:changed,changed};
+    });
+}
+
 export async function enqueueSync(input){
     const data=submissionData(input);
     const scope=queueScope(data);

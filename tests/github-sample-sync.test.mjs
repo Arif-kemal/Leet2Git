@@ -247,6 +247,19 @@ test("rejects revoked repository access even with a cached eligible repository",
     assert.equal(alarms.has(alarmName),false);
 });
 
+test("rechecks the account and installation permission after warming the Git object cache",async(context)=>{
+    const routes={...authRoutes(),...gitRoutes()};
+    const calls=mockGitHub(context,routes);
+    const {request,local}=await mockWorker(context);
+    assert.equal((await request(syncMessage())).status,"synced");
+    const before=calls.length;
+    routes[installationsPath]=()=>Response.json({installations:[{...installation,permissions:{contents:"read"}}]});
+    assertFailed(await request(syncMessage(repository.id,"runtime-error")),/repository access required/i);
+    assert.deepEqual(calls.slice(before),["GET /user",installationsPath]);
+    assert.equal(queuedEntries(local)[0]?.failure,"repositoryAccess");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+});
+
 test("reports rate limits and network failures without exposing request details",async(context)=>{
     const routes={"GET /user":()=>Response.json({message:token},{status:403,headers:{"Retry-After":"180"}})};
     const calls=mockGitHub(context,routes);
@@ -548,6 +561,48 @@ test("restores an interrupted queue after reload and waits for authentication an
     assert.equal(restored.selected?.id,repository.id);
     await waitFor(()=>queuedEntries(local).length===0,"The original selection did not resume the stored submission.");
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+});
+
+test("keeps an offline submission queued for its original repository when another is selected before the deadline",async(context)=>{
+    let online=true;
+    const routes=Object.fromEntries(Object.entries({...authRoutes(),...gitRoutes()}).map(([path,respond])=>[path,(remoteRequest)=>{
+        if(!online){
+            throw new Error("Offline.");
+        }
+        return respond(remoteRequest);
+    }]));
+    const calls=mockGitHub(context,routes);
+    const {request,local,clock,alarms,events}=await mockWorker(context);
+    const select=(repositoryId)=>request({type:"github.selectRepository",accountId:user.id,repositoryId});
+    assert.equal((await select(repository.id)).selected?.id,repository.id);
+
+    online=false;
+    assert.equal((await request(syncMessage())).status,"queued");
+    const [entry]=queuedEntries(local);
+    assert.equal(entry.state,"retry");
+    assert.deepEqual(entry.repository,{id:repository.id,owner:repository.owner.login,name:repository.name});
+    const retryAlarm=alarms.get(alarmName);
+    assert.equal(retryAlarm?.scheduledTime,entry.nextAt);
+
+    clock.now+=1000;
+    assert.equal((await select(otherRepository.id)).selected?.id,otherRepository.id);
+    assert.ok(clock.now<entry.nextAt);
+    online=true;
+    clock.now=entry.nextAt;
+    //a stale alarm may already be on its way when the selection changes
+    await events.alarm(retryAlarm);
+    await flushEvents();
+    const status=await request("github.queueStatus");
+    assert.equal(status.repositoryId,otherRepository.id);
+    assert.deepEqual(status.entries,[]);
+    assert.equal(status.waitingCount,1);
+    assert.deepEqual(queuedEntries(local),[entry]);
+    assert.deepEqual(writeCalls(calls),[]);
+
+    assert.equal((await select(repository.id)).selected?.id,repository.id);
+    await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"The original repository did not finish the saved submission.");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.equal((await request("github.queueStatus")).lastResult?.commitSha,newCommit);
 });
 
 test("publishes the explicit README opt-in with the submission and consumes that approval",async(context)=>{

@@ -3,6 +3,7 @@ import {createHash} from "node:crypto";
 import {test} from "node:test";
 import {getSampleSubmission} from "../dev/submission-samples.js";
 import {sampleSubmission as legacySample} from "../dev/sample-submission.js";
+import {createGitObjectCache} from "../src/github/git-object-cache.js";
 import {planManagedSubmission} from "../src/github/managed-submission-files.js";
 import {generateSubmissionFiles} from "../src/github/submission-files.js";
 import {synchronizeManagedSubmission} from "../src/github/synchronization.js";
@@ -118,6 +119,98 @@ async function acceptedFiles(){
     const {files}=await planManagedSubmission(getSampleSubmission("accepted"));
     return Object.fromEntries(files.map(({path,content})=>[path,content]));
 }
+
+test("reuses verified objects on a duplicate but fetches an externally edited solution at the new head",async(context)=>{
+    const contents=await acceptedFiles();
+    let head="a".repeat(40);
+    const trees=new Map();
+    function tree(entries){
+        const content=Buffer.concat(entries.flatMap(({path,mode,sha})=>[Buffer.from(`${mode.replace(/^0/,"")} ${path}\0`),Buffer.from(sha,"hex")]));
+        const sha=createHash("sha1").update(`tree ${content.length}\0`).update(content).digest("hex");
+        trees.set(sha,{sha,tree:entries,truncated:false});
+        return sha;
+    }
+    const directory=(path,sha)=>({path,mode:"040000",type:"tree",sha});
+    function rootTree(){
+        const problemTree=tree(Object.entries(contents).sort(([left],[right])=>left<right?-1:1).map(([path,content])=>({
+            path:path.split("/").at(-1),mode:"100644",type:"blob",sha:gitBlobId(content),size:Buffer.byteLength(content)
+        })));
+        return tree([directory("Easy",tree([directory("0009-palindrome-number",problemTree)]))]);
+    }
+    let root=rootTree();
+    const requests=[];
+    const unexpected=[];
+    context.after(()=>assert.deepEqual(unexpected,[]));
+    context.mock.method(globalThis,"fetch",async(request)=>{
+        const url=new URL(request.url);
+        const path=url.pathname.replace(/^\/repos\/test-user\/test-repo/,"");
+        requests.push([request.method,path]);
+        if(request.method!=="GET" || url.origin!=="https://api.github.com"){
+            unexpected.push(path);
+            return new Response(null,{status:418});
+        }
+        if(path==="/git/ref/heads/trunk"){
+            return Response.json({ref:"refs/heads/trunk",object:{type:"commit",sha:head}});
+        }
+        if(path===`/git/commits/${head}`){
+            return Response.json({sha:head,tree:{sha:root}});
+        }
+        const sha=path.split("/").at(-1);
+        if(path.startsWith("/git/trees/") && trees.has(sha)){
+            return Response.json(trees.get(sha));
+        }
+        const content=Object.values(contents).find((candidate)=>gitBlobId(candidate)===sha);
+        if(path.startsWith("/git/blobs/") && content!==undefined){
+            return Response.json({sha,encoding:"base64",size:Buffer.byteLength(content),content:Buffer.from(content).toString("base64")});
+        }
+        unexpected.push(path);
+        return new Response(null,{status:418});
+    });
+    const objectCache=createGitObjectCache().scope(1,repository.id);
+    const submission=getSampleSubmission("accepted");
+    assert.deepEqual(await sync(submission,{objectCache}),{state:"unchanged"});
+    assert.equal(requests.length,8);
+    requests.length=0;
+    assert.deepEqual(await sync(submission,{objectCache}),{state:"unchanged"});
+    assert.deepEqual(requests,[["GET","/git/ref/heads/trunk"]]);
+
+    contents[solution]=contents[solution].replace("class", "Class");
+    const changed=gitBlobId(contents[solution]);
+    head="b".repeat(40);
+    root=rootTree();
+    requests.length=0;
+    await assert.rejects(sync(submission,{objectCache}),{code:"fileConflict"});
+    assert.ok(requests.some(([,path])=>path===`/git/commits/${head}`));
+    assert.ok(requests.some(([,path])=>path===`/git/blobs/${changed}`));
+    assert.ok(requests.every(([method])=>method==="GET"));
+});
+
+test("falls back to the verified snapshot if cached IDs and blob proofs are inconsistent",async(context)=>{
+    const files=await acceptedFiles();
+    const {requests}=mockRepository(context,{files});
+    const objectCache=createGitObjectCache().scope(1,repository.id);
+    objectCache.set("commit","1".padStart(40,"0"),"wrong-tree");
+    objectCache.set("tree","2".padStart(40,"0"),{truncated:true});
+    objectCache.set("metadata",gitBlobId(files[metadata]),{size:Buffer.byteLength(files[metadata]),metadata:{version:2}});
+    objectCache.set("proof",gitBlobId(files[solution]),{size:Buffer.byteLength(files[solution]),hash:"0".repeat(64)});
+    assert.deepEqual(await sync(getSampleSubmission("accepted"),{objectCache}),{state:"unchanged"});
+    assert.equal(requests.length,8);
+    assertReadOnly(requests);
+});
+
+test("reuses published object IDs and proofs without changing commits or files",async(context)=>{
+    const {contents,commits,requests}=mockRepository(context);
+    const objectCache=createGitObjectCache().scope(1,repository.id);
+    const submission=getSampleSubmission("accepted");
+    assert.equal((await sync(submission,{objectCache})).state,"synced");
+    const published=[...contents];
+    requests.length=0;
+    assert.deepEqual(await sync(submission,{objectCache}),{state:"unchanged"});
+    assert.equal(requests.length,4);
+    assert.ok(!requests.some((route)=>route.startsWith("GET /git/blobs/") || route.startsWith("GET /git/commits/")));
+    assert.equal(commits.length,1);
+    assert.deepEqual([...contents],published);
+});
 
 test("publishes six commits for the eight development samples and preserves unmodified paths",async(context)=>{
     const {contents,commits,requests}=mockRepository(context);

@@ -29,6 +29,8 @@ Offer automatic indexing as a per-account, per-repository opt-in. Use verified p
 
 Save validated submissions locally before attempting GitHub writes. Process eligible entries in FIFO order for their original account and selected repository. Use bounded retries and verify ambiguous branch updates before another write. Keep blocked work available for review and remove confirmed entries. [Queue limits and Chrome walkthrough](AUTHENTICATION.md#test-the-persistent-queue-in-chrome)
 
+Reuse bounded, verified Git objects in worker memory while keeping write authorization and branch checks fresh. [Synchronization benchmark](PERFORMANCE.md)
+
 ## Release checklist
 
 - Remove the development sample fixtures, sample actions, and sample selector before packaging a production release. Keep publication recovery compatible with pending queue entries.

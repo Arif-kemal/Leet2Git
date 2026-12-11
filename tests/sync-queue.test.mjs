@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {getSampleSubmission} from "../dev/submission-samples.js";
-import {enqueueSync,readSyncQueue,removeSyncEntry,updateSyncEntry} from "../src/storage/sync-queue.js";
+import {enqueueSync,readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,updateSyncEntry} from "../src/storage/sync-queue.js";
 
 const key="githubSyncQueue";
 const accountId=42;
@@ -15,10 +15,11 @@ function request(submission={},destination={}){
 
 function mockStorage(context,initial){
     const data=initial===undefined?{}:{[key]:structuredClone(initial)};
-    const options={writes:0,failRead:false,failWrite:false,beforeWrite:undefined};
+    const options={reads:0,writes:0,failRead:false,failWrite:false,beforeWrite:undefined};
     globalThis.chrome={storage:{local:{
         async get(requested){
             assert.equal(requested,key);
+            options.reads++;
             if(options.failRead){
                 throw new Error(secret);
             }
@@ -37,6 +38,23 @@ function mockStorage(context,initial){
     context.after(()=>delete globalThis.chrome);
     return {data,options};
 }
+
+test("resumes only the current account's authentication failures with one storage read and write",async(context)=>{
+    const {options}=mockStorage(context);
+    const first=(await enqueueSync(request({submissionId:"sample-first"}))).entry;
+    const isolated=(await enqueueSync(request({},{accountId:88}))).entry;
+    const later=(await enqueueSync(request({submissionId:"sample-later"}))).entry;
+    for(const entry of [first,isolated,later]){
+        await updateSyncEntry(entry.id,{state:"blocked",failure:"authentication",attempts:1});
+    }
+    const {reads,writes}=options;
+    assert.equal(await resumeQueuedAuthentication(accountId),true);
+    assert.equal(options.reads,reads+1);
+    assert.equal(options.writes,writes+1);
+    assert.deepEqual(await readSyncQueue(),[first,{...isolated,state:"blocked",failure:"authentication",attempts:1},later]);
+    assert.equal(await resumeQueuedAuthentication(accountId),false);
+    assert.equal(options.writes,writes+1);
+});
 
 test("persists normalized submission and destination fields without credentials",async(context)=>{
     const {data,options}=mockStorage(context);

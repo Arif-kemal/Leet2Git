@@ -1,4 +1,4 @@
-import {readSyncQueue,removeSyncEntry,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
+import {readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
 import {clearPendingReferenceUpdate,readPendingReferenceUpdate} from "../storage/storage.js";
 import {sameQueueDestination} from "./queued-submission.js";
 import {classifySyncFailure,maxSyncAttempts,retryDeadline} from "./sync-retry.js";
@@ -31,11 +31,15 @@ async function arm(when){
     }
 }
 
-async function nextEntry(scope){
+async function nextEntry(getScope){
+    const entries=await readSyncQueue();
+    if(!entries.length){
+        return {};
+    }
+    const scope=await getScope();
     if(!scope.canProcess){
         return {};
     }
-    const entries=await readSyncQueue();
     let candidates=entries.filter((entry)=>sameQueueDestination(entry,scope));
     if(!candidates.length){
         return {};
@@ -151,7 +155,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
     async function drain(preferredId){
         let preferredResult;
         for(;;){
-            const {entry,pending,when}=await nextEntry(await getScope());
+            const {entry,pending,when}=await nextEntry(getScope);
             if(!entry){
                 await arm(when);
                 return preferredResult??saved;
@@ -171,7 +175,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
                 preferredResult??=outcome.result;
             }
             if(outcome.pause){
-                const remaining=await nextEntry(await getScope());
+                const remaining=await nextEntry(getScope);
                 const wakeAt=remaining.entry?Math.min(outcome.nextAt??Infinity,Date.now()+minute):remaining.when;
                 await arm(wakeAt);
                 return preferredResult??saved;
@@ -199,11 +203,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             await running;
         }
         const {accountId}=await getScope();
-        for(const entry of await readSyncQueue()){
-            if(entry.accountId===accountId && entry.failure==="authentication"){
-                await updateSyncEntry(entry.id,{state:"queued",attempts:0,nextAt:undefined,failure:undefined});
-            }
-        }
+        await resumeQueuedAuthentication(accountId);
         notify();
         return wake();
     }

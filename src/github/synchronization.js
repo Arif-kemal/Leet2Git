@@ -15,10 +15,14 @@ function invalidResponse(){
     return new GitHubSyncError("invalidResponse","GitHub returned an invalid synchronization response.");
 }
 
+function validObjectId(value,length){
+    return typeof value==="string" && [40,64].includes(value.length) && !/[^0-9a-f]/i.test(value) &&
+        (length===undefined || value.length===length);
+}
+
 function objectId(value,length){
     //git names SHA-1 and SHA-256 objects with full hexadecimal IDs
-    if(typeof value!=="string" || ![40,64].includes(value.length) || /[^0-9a-f]/i.test(value) ||
-        (length!==undefined && value.length!==length)){
+    if(!validObjectId(value,length)){
         throw new GitHubSyncError("unsupportedObjectId","GitHub returned an unsupported or inconsistent Git object ID.");
     }
     return value.toLowerCase();
@@ -78,14 +82,27 @@ async function getReferenceSha(request,branch,length){
     return referenceSha(data,branch,length);
 }
 
-async function getTree(request,sha){
+function validTree(tree){
+    return Array.isArray(tree) && tree.every((entry)=>typeof entry?.path==="string" && entry.path && !entry.path.includes("/"));
+}
+
+async function getTree(request,sha,cache){
+    const cached=cache?.get("tree",sha);
+    if(validTree(cached)){
+        return cached;
+    }
     const {data}=await request(`/git/trees/${sha}`);
-    if(objectId(data?.sha,sha.length)!==sha || !Array.isArray(data.tree) || data.tree.some((entry)=>
-        typeof entry?.path!=="string" || !entry.path || entry.path.includes("/"))){
+    if(objectId(data?.sha,sha.length)!==sha || !validTree(data.tree)){
         throw invalidResponse();
     }
     if(data.truncated!==false){
         throw new GitHubSyncError("incompleteTree","GitHub did not return a complete tree. The target paths could not be checked.");
+    }
+    if(cache){
+        const entries=await verifiedTreeEntries(data.tree,sha).catch(()=>undefined);
+        if(entries){
+            cache.set("tree",sha,entries);
+        }
     }
     return data.tree;
 }
@@ -106,15 +123,53 @@ function findEntry(tree,name){
     return matches[0];
 }
 
-async function blobId(content,length){
-    const encoder=new TextEncoder();
-    const bytes=typeof content==="string"?encoder.encode(content):content;
-    const header=encoder.encode(`blob ${bytes.length}\0`);
+const encoder=new TextEncoder();
+const gitModes=new Map([["040000","tree"],["100644","blob"],["100755","blob"],["120000","blob"],["160000","commit"]]);
+
+async function gitObjectId(type,bytes,length){
+    const header=encoder.encode(`${type} ${bytes.length}\0`);
     const input=new Uint8Array(header.length+bytes.length);
     input.set(header);
     input.set(bytes,header.length);
     const hash=await crypto.subtle.digest(length===40?"SHA-1":"SHA-256",input);
     return Array.from(new Uint8Array(hash),(byte)=>byte.toString(16).padStart(2,"0")).join("");
+}
+
+function blobId(content,length){
+    return gitObjectId("blob",typeof content==="string"?encoder.encode(content):content,length);
+}
+
+async function verifiedTreeEntries(tree,sha){
+    if(tree.length>512){
+        return;
+    }
+    const entries=[];
+    const parts=[];
+    let size=0;
+    for(const {path,mode,type,sha:entryId,size:entrySize} of tree){
+        if(!path.isWellFormed() || path.includes("\0") || !gitModes.has(mode) || gitModes.get(mode)!==type || !validObjectId(entryId,sha.length) ||
+            (entrySize!==undefined && (!Number.isSafeInteger(entrySize) || entrySize<0))){
+            return;
+        }
+        const name=encoder.encode(`${mode.replace(/^0/,"")} ${path}\0`);
+        const id=Uint8Array.from(entryId.match(/../g),(byte)=>parseInt(byte,16));
+        parts.push(name,id);
+        size+=name.length+id.length;
+        if(size>64*1024){
+            return;
+        }
+        entries.push({path,mode,type,sha:entryId,size:entrySize});
+    }
+    const content=new Uint8Array(size);
+    let offset=0;
+    for(const part of parts){
+        content.set(part,offset);
+        offset+=part.length;
+    }
+    //only retain a tree if the entries reconstruct its Git object ID
+    if(await gitObjectId("tree",content,sha.length)===sha){
+        return entries;
+    }
 }
 
 async function getProblemTree(readTree,rootSha,directories){
@@ -149,14 +204,22 @@ async function inspectFiles(readTree,rootSha,files){
     return true;
 }
 
-async function getManagedBlob(request,entry,length){
+function managedBlobSha(entry,length){
     if(entry?.type!=="blob" || entry.mode!=="100644"){
         throw fileConflict();
     }
-    const sha=objectId(entry.sha,length);
+    return objectId(entry.sha,length);
+}
+
+function matchesBlobSize(size,entry){
+    return Number.isSafeInteger(size) && size>=0 && (entry.size===undefined || size===entry.size);
+}
+
+async function getManagedBlob(request,entry,length){
+    const sha=managedBlobSha(entry,length);
     const {data}=await request(`/git/blobs/${sha}`);
     if(data?.encoding!=="base64" || typeof data.content!=="string" || objectId(data.sha,length)!==sha ||
-        !Number.isSafeInteger(data.size) || data.size<0 || (entry.size!==undefined && data.size!==entry.size)){
+        !matchesBlobSize(data.size,entry)){
         throw invalidResponse();
     }
     let bytes;
@@ -175,19 +238,47 @@ function decodeUtf8(bytes){
     return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
 }
 
-async function readProblemMetadata(request,tree,length,submission){
+function matchesProblem(metadata,submission){
+    const problem=metadata?.problem;
+    if(metadata?.version!==1 || !metadata.files || !metadata.languages || !problem){
+        return false;
+    }
+    return !submission || (problem.id===submission.problemId && problem.title===submission.problemTitle &&
+        problem.slug===submission.problemSlug && problem.difficulty===submission.difficulty && problem.url===submission.problemUrl);
+}
+
+async function readProblemMetadata(request,tree,length,submission,cache){
     const entry=findEntry(tree,".leet2git.json");
     if(entry){
+        const sha=managedBlobSha(entry,length);
+        const cached=cache?.get("metadata",sha);
+        if(matchesBlobSize(cached?.size,entry) && matchesProblem(cached.metadata,submission)){
+            return cached.metadata;
+        }
         const bytes=await getManagedBlob(request,entry,length);
         try{
-            return await parseManagedMetadata(decodeUtf8(bytes),submission);
+            const metadata=await parseManagedMetadata(decodeUtf8(bytes),submission);
+            cache?.set("metadata",sha,{size:bytes.length,metadata});
+            return metadata;
         }catch{
             throw new GitHubSyncError("invalidManagedMetadata","Leet2Git could not verify the existing submission metadata.");
         }
     }
 }
 
-async function verifyManagedFiles(request,tree,length,submission,paths,metadata){
+async function managedBlobHash(request,entry,length,cache,expectedHash){
+    const sha=managedBlobSha(entry,length);
+    const proof=cache?.get("proof",sha);
+    if(matchesBlobSize(proof?.size,entry) && validObjectId(expectedHash,64) && proof.hash===expectedHash){
+        return expectedHash;
+    }
+    const bytes=await getManagedBlob(request,entry,length);
+    const hash=await hashManagedContent(bytes);
+    cache?.set("proof",sha,{size:bytes.length,hash});
+    return hash;
+}
+
+async function verifyManagedFiles(request,tree,length,submission,paths,metadata,cache){
     const {readmePath,solutionPaths}=paths;
     const entryFor=(path)=>findEntry(tree,path.split("/").at(-1));
     const pathsToCheck=[readmePath,...Object.values(solutionPaths)];
@@ -207,17 +298,16 @@ async function verifyManagedFiles(request,tree,length,submission,paths,metadata)
         }
     }
     for(const [path,hash] of managed){
-        const bytes=await getManagedBlob(request,candidates.get(path),length);
-        if(await hashManagedContent(bytes)!==hash){
+        if(await managedBlobHash(request,candidates.get(path),length,cache,hash)!==hash){
             throw fileConflict();
         }
     }
 }
 
-async function inspectManagedFiles(request,readTree,rootSha,submission,paths){
+async function inspectManagedFiles(request,readTree,rootSha,submission,paths,cache){
     const tree=await getProblemTree(readTree,rootSha,paths.folder.split("/"));
-    const metadata=await readProblemMetadata(request,tree,rootSha.length,submission);
-    await verifyManagedFiles(request,tree,rootSha.length,submission,paths,metadata);
+    const metadata=await readProblemMetadata(request,tree,rootSha.length,submission,cache);
+    await verifyManagedFiles(request,tree,rootSha.length,submission,paths,metadata,cache);
     try{
         return await planManagedSubmission(submission,metadata);
     }catch(error){
@@ -228,7 +318,7 @@ async function inspectManagedFiles(request,readTree,rootSha,submission,paths){
     }
 }
 
-async function readIndexEntries(request,readTree,rootSha,root,currentFolder){
+async function readIndexEntries(request,readTree,rootSha,root,currentFolder,cache){
     const entries=[];
     //only inspect the direct problem folders under the three managed difficulties
     for(const difficulty of ["Easy","Medium","Hard"]){
@@ -244,7 +334,7 @@ async function readIndexEntries(request,readTree,rootSha,root,currentFolder){
                 continue;
             }
             const tree=await readTree(objectId(problem.sha,rootSha.length));
-            const metadata=await readProblemMetadata(request,tree,rootSha.length);
+            const metadata=await readProblemMetadata(request,tree,rootSha.length,undefined,cache);
             if(metadata){
                 const entry=indexEntryFromMetadata(metadata);
                 const paths=managedSubmissionPaths(entry);
@@ -252,7 +342,7 @@ async function readIndexEntries(request,readTree,rootSha,root,currentFolder){
                     throw fileConflict();
                 }
                 findEntry(problems,problem.path);
-                await verifyManagedFiles(request,tree,rootSha.length,entry,paths,metadata);
+                await verifyManagedFiles(request,tree,rootSha.length,entry,paths,metadata,cache);
                 entries.push(entry);
             }
         }
@@ -260,7 +350,7 @@ async function readIndexEntries(request,readTree,rootSha,root,currentFolder){
     return entries;
 }
 
-async function planIndexUpdate(request,readTree,rootSha,folder,metadata,allowInitialize,reuseEntries){
+async function planIndexUpdate(request,readTree,rootSha,folder,metadata,allowInitialize,reuseEntries,cache){
     const indexPath="README.md";
     let indexReady=false;
     try{
@@ -288,7 +378,7 @@ async function planIndexUpdate(request,readTree,rootSha,folder,metadata,allowIni
             }
             entries=entries.filter(({problemId})=>problemId!==current.problemId);
         }else{
-            entries=await readIndexEntries(request,readTree,rootSha,root,folder);
+            entries=await readIndexEntries(request,readTree,rootSha,root,folder,cache);
         }
         const updated=await updateReadmeIndex(content,[...entries,current],{allowInitialize,inspection});
         if(updated===content){
@@ -326,19 +416,54 @@ export async function synchronizeSubmission(options){
 export async function synchronizeManagedSubmission(options){
     const submission=normalizeSubmission(options.submission);
     const paths=managedSubmissionPaths(submission);
+    const cache=options.objectCache;
     return synchronizeFiles(options,async(request,readTree,rootSha,{branch,sha})=>{
-        const {files,metadata}=await inspectManagedFiles(request,readTree,rootSha,submission,paths);
+        const {files,metadata}=await inspectManagedFiles(request,readTree,rootSha,submission,paths,cache);
         if(!files.length || !options.readmeIndex){
-            return {files};
+            return {files,metadata};
         }
         const {allowInitialize,verifiedHead}=options.readmeIndex;
         const reuseEntries=verifiedHead?.branch===branch && verifiedHead.sha===sha;
-        const {file,...indexResult}=await planIndexUpdate(request,readTree,rootSha,paths.folder,metadata,allowInitialize===true,reuseEntries);
-        return {files:file?[...files,file]:files,...indexResult};
+        const {file,...indexResult}=await planIndexUpdate(request,readTree,rootSha,paths.folder,metadata,allowInitialize===true,reuseEntries,cache);
+        return {files:file?[...files,file]:files,metadata,...indexResult};
     });
 }
 
-async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2Git solution",
+async function getCommitTree(request,sha,cache){
+    const cached=cache?.get("commit",sha);
+    if(validObjectId(cached,sha.length)){
+        return cached.toLowerCase();
+    }
+    const {data:commit}=await request(`/git/commits/${sha}`);
+    if(objectId(commit?.sha,sha.length)!==sha){
+        throw invalidResponse();
+    }
+    const tree=objectId(commit.tree?.sha,sha.length);
+    cache?.set("commit",sha,tree);
+    return tree;
+}
+
+async function rememberPublishedFiles(cache,files,metadata,length){
+    if(!metadata){
+        return;
+    }
+    for(const {path,content} of files){
+        if(!path.includes("/") || content.length>64*1024){
+            continue;
+        }
+        const name=path.split("/").at(-1);
+        const bytes=encoder.encode(content);
+        const sha=await blobId(bytes,length);
+        //reuse generated content only when a later verified tree names the same Git blob
+        if(name===".leet2git.json"){
+            cache.set("metadata",sha,{size:bytes.length,metadata});
+        }else if(Object.hasOwn(metadata.files,name)){
+            cache.set("proof",sha,{size:bytes.length,hash:metadata.files[name]});
+        }
+    }
+}
+
+async function synchronizeFiles({accessToken,repository,objectCache,commitMessage="Add Leet2Git solution",
     beforeWrite=()=>{},recordReferenceUpdate=()=>{}},planFiles){
     const {defaultBranch:branch}=repository;
     const refPath=`/git/refs/heads/${branchSegments(branch)}`;
@@ -353,19 +478,15 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
         throw error;
     }
 
-    const {data:previousCommit}=await request(`/git/commits/${previousSha}`);
-    if(objectId(previousCommit?.sha,previousSha.length)!==previousSha){
-        throw invalidResponse();
-    }
-    const baseTreeSha=objectId(previousCommit.tree?.sha,previousSha.length);
+    const baseTreeSha=await getCommitTree(request,previousSha,objectCache);
     const trees=new Map();
     const readTree=(sha)=>{
         if(!trees.has(sha)){
-            trees.set(sha,getTree(request,sha));
+            trees.set(sha,getTree(request,sha,objectCache));
         }
         return trees.get(sha);
     };
-    const {files,...indexResult}=await planFiles(request,readTree,baseTreeSha,{branch,sha:previousSha});
+    const {files,metadata,...indexResult}=await planFiles(request,readTree,baseTreeSha,{branch,sha:previousSha});
     if(files.length===0){
         return {state:"unchanged"};
     }
@@ -429,6 +550,10 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
             throw branchChanged();
         }
         throw error;
+    }
+    if(objectCache){
+        objectCache.set("commit",commitSha,treeSha);
+        await rememberPublishedFiles(objectCache,files,metadata,commitSha.length).catch(()=>{});
     }
     return {...synced(repository,commitSha),...indexResult};
 }
