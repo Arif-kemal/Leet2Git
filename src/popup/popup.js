@@ -21,6 +21,7 @@ const repositoryCreationStatus=document.getElementById("github-repository-creati
 const createdRepositoryLink=document.getElementById("github-created-repository");
 const sampleSyncSection=document.getElementById("github-sample-sync");
 const sampleSyncDestination=document.getElementById("github-sample-destination");
+const sampleSubmissionSelect=document.getElementById("github-sample-submission");
 const sampleSyncStatus=document.getElementById("github-sample-status");
 const sampleSyncButton=document.getElementById("github-sync-sample");
 const sampleCommitLink=document.getElementById("github-sample-commit");
@@ -46,6 +47,7 @@ function resetRepositoryOptions(){
     selectRepositoryButton.hidden=true;
     selectedRepository.textContent="";
     repositorySelect.replaceChildren();
+    sampleSubmissionSelect.replaceChildren();
 }
 
 function updateSelectRepositoryButton(){
@@ -58,7 +60,8 @@ function updateRepositoryControls(busy){
     updateSelectRepositoryButton();
     refreshRepositoriesButton.disabled=busy;
     createRepositoryButton.disabled=busy || !repositoryAccountId || refreshBeforeCreate;
-    sampleSyncButton.disabled=busy || !sampleRepository;
+    sampleSubmissionSelect.disabled=busy || !sampleRepository;
+    sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
     disconnectButton.disabled=creatingRepository || synchronizingSample;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
@@ -118,13 +121,16 @@ async function syncSample(){
     let result;
     try{
         result=await chrome.runtime.sendMessage({
-            type:"github.syncSample",accountId:repositoryAccountId,repositoryId:sampleRepository.id
+            type:"github.syncSample",accountId:repositoryAccountId,repositoryId:sampleRepository.id,
+            sampleKey:sampleSubmissionSelect.value
         });
     }catch{
         //a lost response can leave the synchronization result uncertain
     }
     if(result?.status==="synced"){
-        showSampleResult("Sample solution synchronized successfully",result.commitSha);
+        const message=result.verifiedPrevious?"Previous synchronization verified. Click Sync sample solution to send the selected sample.":
+            "Sample solution synchronized successfully";
+        showSampleResult(message,result.commitSha);
     }else if(result?.status==="unchanged"){
         showSampleResult("Nothing to update");
     }else if(result?.status==="failed"){
@@ -139,7 +145,7 @@ async function syncSample(){
     }
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable,sampleSyncAvailable}){
+function showRepositoryOptions({repositories,selected,selectionUnavailable,sampleSyncOptions}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
@@ -149,9 +155,15 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,sampl
     }else{
         selectedRepository.textContent="No repository selected.";
     }
-    if(sampleSyncAvailable===true && selected){
+    if(sampleSyncOptions?.length && selected){
         sampleRepository=selected;
         sampleSyncDestination.textContent=`Sync to ${selected.owner}/${selected.name}`;
+        for(const {key,label} of sampleSyncOptions){
+            const option=document.createElement("option");
+            option.value=key;
+            option.textContent=label;
+            sampleSubmissionSelect.append(option);
+        }
         showSampleResult("Ready to sync");
         sampleSyncSection.hidden=false;
     }
@@ -301,6 +313,7 @@ selectRepositoryButton.addEventListener("click",()=>updateRepositories({
     accountId:repositoryAccountId
 }));
 repositoryName.addEventListener("input",updateRepositoryPreview);
+sampleSubmissionSelect.addEventListener("change",()=>showSampleResult("Ready to sync"));
 sampleSyncButton.addEventListener("click",syncSample);
 createRepositoryForm.addEventListener("submit",(event)=>{
     event.preventDefault();

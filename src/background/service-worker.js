@@ -1,8 +1,8 @@
-import {sampleSubmission} from "../../dev/sample-submission.js";
+import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
-import {GitHubSyncError,synchronizeSubmission,verifyReferenceUpdate} from "../github/synchronization.js";
+import {GitHubSyncError,synchronizeManagedSubmission,verifyReferenceUpdate} from "../github/synchronization.js";
 import {
     clearGitHubSession,clearPendingReferenceUpdate,readGitHubSession,readPendingReferenceUpdate,readSelectedRepository,
     restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,savePendingReferenceUpdate,saveSelectedRepository
@@ -255,7 +255,7 @@ async function updateRepositories(operation){
     }
     const result={accountId,repositories,selected,selectionUnavailable:!!saved && !selected,message};
     if(isSampleRepository(selected) && await sampleSyncEnabled()){
-        result.sampleSyncAvailable=true;
+        result.sampleSyncOptions=sampleOptions;
     }
     return creation?{...result,created:operation.created}:result;
 }
@@ -296,7 +296,7 @@ function showSyncConnectionError(error){
     throw error;
 }
 
-async function syncSample({accountId,repositoryId}){
+async function syncSample({accountId,repositoryId,submission}){
     if(!await sampleSyncEnabled()){
         return {status:"failed",message:"Sample synchronization is available in unpacked development installations only."};
     }
@@ -345,11 +345,12 @@ async function syncSample({accountId,repositoryId}){
             const previous=await verifyReferenceUpdate({accessToken,repository,pending});
             await checkDestination();
             await clearPendingReferenceUpdate(repositoryId);
-            return previous.state==="synced"?{status:"synced",commitSha:previous.commitSha}:
+            return previous.state==="synced"?{status:"synced",commitSha:previous.commitSha,verifiedPrevious:true}:
                 {status:"failed",message:"The previous commit is absent from the branch. Click Sync sample solution to try again."};
         }
-        const result=await synchronizeSubmission({
-            accessToken,repository,submission:sampleSubmission,commitMessage:"Add sample Two Sum solution",
+        const result=await synchronizeManagedSubmission({
+            accessToken,repository,submission,
+            commitMessage:`Sync sample ${submission.problemTitle} (${submission.language}, ${submission.status})`,
             beforeWrite:checkDestination,
             recordReferenceUpdate:async(pending)=>{
                 //save the expected commit before the branch update can leave this browser
@@ -449,8 +450,13 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     }
     const action=typeof message==="string"?message:message?.type;
     if(action==="github.syncSample"){
-        const {accountId,repositoryId}=message;
+        const {accountId,repositoryId,sampleKey}=message;
         if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0){
+            return;
+        }
+        const submission=getSampleSubmission(sampleKey);
+        if(!submission){
+            sendResponse({status:"failed",message:"Choose an available development sample submission."});
             return;
         }
         if(sampleSyncPending){
@@ -458,7 +464,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             return;
         }
         sampleSyncPending=true;
-        runAction(action,{accountId,repositoryId}).finally(()=>{
+        runAction(action,{accountId,repositoryId,submission}).finally(()=>{
             sampleSyncPending=false;
         }).then(sendResponse);
         return true;

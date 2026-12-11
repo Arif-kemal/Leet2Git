@@ -1,5 +1,7 @@
 import {classifyRateLimit,githubRequest} from "./api.js";
+import {getManagedFiles,hashManagedContent,managedSubmissionPaths,parseManagedMetadata,planManagedSubmission} from "./managed-submission-files.js";
 import {generateSubmissionFiles} from "./submission-files.js";
+import {normalizeSubmission} from "./submission.js";
 
 export class GitHubSyncError extends Error{
     constructor(code,message){
@@ -91,8 +93,12 @@ function fileConflict(){
     return new GitHubSyncError("fileConflict","A target path conflicts with existing files. The repository was not updated.");
 }
 
+function comparableName(name){
+    return name.replace(/[ .]+$/,"").toLowerCase();
+}
+
 function findEntry(tree,name){
-    const matches=tree.filter((entry)=>entry.path.replace(/[ .]+$/,"").toLowerCase()===name.toLowerCase());
+    const matches=tree.filter((entry)=>comparableName(entry.path)===name.toLowerCase());
     if(matches.length>1 || (matches.length===1 && matches[0].path!==name)){
         throw fileConflict();
     }
@@ -101,7 +107,7 @@ function findEntry(tree,name){
 
 async function blobId(content,length){
     const encoder=new TextEncoder();
-    const bytes=encoder.encode(content);
+    const bytes=typeof content==="string"?encoder.encode(content):content;
     const header=encoder.encode(`blob ${bytes.length}\0`);
     const input=new Uint8Array(header.length+bytes.length);
     input.set(header);
@@ -110,20 +116,25 @@ async function blobId(content,length){
     return Array.from(new Uint8Array(hash),(byte)=>byte.toString(16).padStart(2,"0")).join("");
 }
 
-async function inspectFiles(request,rootSha,files){
-    const directories=files[0].path.split("/").slice(0,-1);
+async function getProblemTree(request,rootSha,directories){
     let tree=await getTree(request,rootSha);
     //walk just the relevant directories without scanning the whole repository
     for(const directory of directories){
         const entry=findEntry(tree,directory);
         if(!entry){
-            return false;
+            return [];
         }
         if(entry.type!=="tree" || entry.mode!=="040000"){
             throw fileConflict();
         }
         tree=await getTree(request,objectId(entry.sha,rootSha.length));
     }
+    return tree;
+}
+
+async function inspectFiles(request,rootSha,files){
+    const directories=files[0].path.split("/").slice(0,-1);
+    const tree=await getProblemTree(request,rootSha,directories);
     const entries=files.map(({path})=>findEntry(tree,path.split("/").at(-1)));
     if(entries.every((entry)=>!entry)){
         return false;
@@ -135,6 +146,76 @@ async function inspectFiles(request,rootSha,files){
         }
     }
     return true;
+}
+
+async function getManagedBlob(request,entry,length){
+    if(entry?.type!=="blob" || entry.mode!=="100644"){
+        throw fileConflict();
+    }
+    const sha=objectId(entry.sha,length);
+    const {data}=await request(`/git/blobs/${sha}`);
+    if(data?.encoding!=="base64" || typeof data.content!=="string" || objectId(data.sha,length)!==sha ||
+        !Number.isSafeInteger(data.size) || data.size<0 || (entry.size!==undefined && data.size!==entry.size)){
+        throw invalidResponse();
+    }
+    let bytes;
+    try{
+        bytes=Uint8Array.from(atob(data.content),(character)=>character.charCodeAt(0));
+    }catch{
+        throw invalidResponse();
+    }
+    if(bytes.length!==data.size || await blobId(bytes,length)!==sha){
+        throw invalidResponse();
+    }
+    return bytes;
+}
+
+async function inspectManagedFiles(request,rootSha,submission,paths){
+    const {folder,metadataPath,readmePath,solutionPaths}=paths;
+    const tree=await getProblemTree(request,rootSha,folder.split("/"));
+    const entryFor=(path)=>findEntry(tree,path.split("/").at(-1));
+    const pathsToCheck=[readmePath,...Object.values(solutionPaths)];
+    const managedNames=new Set(pathsToCheck.map((path)=>path.split("/").at(-1).toLowerCase()));
+    if(tree.some(({path})=>{
+        const name=comparableName(path);
+        return /^(?:readme(?:\.[a-z0-9]+)?|solution\.[a-z0-9+_-]+)$/.test(name) && !managedNames.has(name);
+    })){
+        throw fileConflict();
+    }
+    const candidates=new Map(pathsToCheck.map((path)=>[path,entryFor(path)]));
+    const metadataEntry=entryFor(metadataPath);
+    let metadata;
+    if(metadataEntry){
+        const bytes=await getManagedBlob(request,metadataEntry,rootSha.length);
+        try{
+            const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+            metadata=await parseManagedMetadata(text,submission);
+        }catch{
+            throw new GitHubSyncError("invalidManagedMetadata","Leet2Git could not verify the existing submission metadata.");
+        }
+    }
+
+    const managed=new Map(metadata?getManagedFiles(metadata,submission).map(({path,hash})=>[path,hash]):[]);
+    //every reserved path must agree with the ownership record before we update anything
+    for(const [path,entry] of candidates){
+        if(Boolean(entry)!==managed.has(path)){
+            throw fileConflict();
+        }
+    }
+    for(const [path,hash] of managed){
+        const bytes=await getManagedBlob(request,candidates.get(path),rootSha.length);
+        if(await hashManagedContent(bytes)!==hash){
+            throw fileConflict();
+        }
+    }
+    try{
+        return (await planManagedSubmission(submission,metadata)).files;
+    }catch(error){
+        if(error instanceof TypeError){
+            throw new GitHubSyncError("submissionConflict",error.message);
+        }
+        throw error;
+    }
 }
 
 function synced(repository,commitSha){
@@ -149,9 +230,19 @@ function branchProtected(){
     return new GitHubSyncError("branchProtected","GitHub protects this branch. Direct synchronization is unavailable.");
 }
 
-export async function synchronizeSubmission({accessToken,repository,submission,commitMessage="Add Leet2Git solution",
-    beforeWrite=()=>{},recordReferenceUpdate=()=>{}}){
-    const files=generateSubmissionFiles(submission);
+export async function synchronizeSubmission(options){
+    const files=generateSubmissionFiles(options.submission);
+    return synchronizeFiles(options,async(request,rootSha)=>await inspectFiles(request,rootSha,files)?[]:files);
+}
+
+export async function synchronizeManagedSubmission(options){
+    const submission=normalizeSubmission(options.submission);
+    const paths=managedSubmissionPaths(submission);
+    return synchronizeFiles(options,(request,rootSha)=>inspectManagedFiles(request,rootSha,submission,paths));
+}
+
+async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2Git solution",
+    beforeWrite=()=>{},recordReferenceUpdate=()=>{}},planFiles){
     const {defaultBranch:branch}=repository;
     const refPath=`/git/refs/heads/${branchSegments(branch)}`;
     const request=repositoryRequest(accessToken,repository);
@@ -170,7 +261,8 @@ export async function synchronizeSubmission({accessToken,repository,submission,c
         throw invalidResponse();
     }
     const baseTreeSha=objectId(previousCommit.tree?.sha,previousSha.length);
-    if(await inspectFiles(request,baseTreeSha,files)){
+    const files=await planFiles(request,baseTreeSha);
+    if(files.length===0){
         return {state:"unchanged"};
     }
 

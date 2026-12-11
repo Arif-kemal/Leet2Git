@@ -15,7 +15,13 @@ Future synchronization work follows the existing submission rules, caching and p
 - Let users create a public or private repository from Leet2Git. Suggest `Leet2Git` as the repository name and allow a custom name.
 - Remember the selected repository locally for future synchronizations.
 
+## Submission management
+
+Synchronize each problem and language independently. Retain the newest accepted submission when one exists and the newest completed failure otherwise. Track the latest outcome and latest unsuccessful outcome separately from the retained solution. Sort by the UTC submission timestamp first. For equal timestamps, order IDs lexicographically as a stable tie-breaker. The ID order carries no timing information.
+
+Manage problem files through versioned `.leet2git.json` metadata and verify their content hashes before updating. Preserve unmanaged files and the previous development sample as existing repository content. Each update uses one commit for all changed managed files.
+
 ## Release checklist
 
-- Remove the development sample fixture and its service worker import, the sample action, recovery storage, and popup control before packaging a production release.
+- Remove the development sample fixtures and the worker import, sample action, sample recovery storage, and popup selector before packaging a production release.
 - After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).

@@ -63,6 +63,7 @@ select:disabled {
 #github-repositories a:not([hidden]),
 #github-create-repository-form label,
 #github-create-repository-form p:not([hidden]),
+#github-sample-sync label,
 #github-repository-creation-status:not(:empty),
 #github-created-repository:not([hidden]) {
   display: block;

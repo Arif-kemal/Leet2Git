@@ -50,13 +50,25 @@ The authorization request uses `offline_access` to ask for an expiring GitHub Ap
 
 Selections are saved by GitHub account ID. Future operations that use a saved selection must refresh eligibility and match the repository ID for the current account before proceeding.
 
-## Test sample synchronization in Chrome
+## Test managed sample submissions in Chrome
 
-1. Start the local authentication backend and use **Reload** in `chrome://extensions` for the unpacked extension. Connect GitHub in the popup.
-2. Confirm the development App installation has Contents read and write access to `Arif-kemal/Leet2Git-Creation-Test`. That repository needs an initial commit and an unprotected default branch for this test. For the first sync, leave both sample file paths absent.
-3. In the popup, click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select repository**. Confirm the **Development only** section displays this destination and **Ready to sync**.
-4. Click **Sync sample solution** once. Wait for **Sample solution synchronized successfully**, then open **View commit on GitHub**. Verify that the default branch advanced by one commit and the commit adds exactly `Easy/0001-two-sum/solution.py` and `Easy/0001-two-sum/README.md`. Check that the README labels the sample and that the repository README and any learning notes are intact.
-5. Click **Sync sample solution** again. Verify that the popup shows **Nothing to update** and the branch history is unchanged. If an earlier response was uncertain, the next click checks the branch history before any further synchronization attempt.
+1. Start the local authentication backend and use **Reload** in `chrome://extensions` for the unpacked extension. Open the popup and connect GitHub.
+2. Confirm that the development App installation has Contents read and write access to `Arif-kemal/Leet2Git-Creation-Test`. The repository needs an initial commit and an unprotected default branch. Start with `Easy/0009-palindrome-number/` absent to see every transition.
+3. Click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select repository**. The **Development only** section shows the destination and the **Palindrome Number sample submission** selector.
+4. Select each sample in the order below and click **Sync sample solution** after each selection. After every successful sync, use **View commit on GitHub** to inspect the changed files. Each update is one commit. Samples 7 and 8 display **Nothing to update** and leave the branch history unchanged.
+
+| Sample | Expected result |
+| --- | --- |
+| 1. Python · Wrong Answer | Creates `solution.py`, `README.md`, and `.leet2git.json` under `Easy/0009-palindrome-number/`. |
+| 2. Python · Runtime Error | Replaces the retained failed solution and records the newer outcome. |
+| 3. Python · Accepted | Replaces the retained failure with an accepted solution. |
+| 4. Python · Time Limit Exceeded | Updates the README and metadata. The accepted `solution.py` stays byte-for-byte unchanged. |
+| 5. Python · Newer Accepted | Replaces the older accepted solution. The metadata still records the time-limit failure as the latest unsuccessful outcome. |
+| 6. JavaScript · Accepted | Adds `solution.js`, updates the README and metadata, and preserves `solution.py`. |
+| 7. Python · Duplicate of sample 5 | Leaves the files and branch history unchanged. |
+| 8. Python · Older delayed Wrong Answer | Leaves the files and branch history unchanged. |
+
+Check that the original `Easy/0001-two-sum/` sample, root README, and any learning notes are intact. If a response is uncertain, the next click checks the prior update. Click again after verification to send the selected sample.
 
 ## Run automated tests
 

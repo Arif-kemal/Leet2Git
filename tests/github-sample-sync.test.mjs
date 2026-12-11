@@ -34,8 +34,8 @@ function selection({id,owner,name,default_branch:defaultBranch}){
     return {accountId:user.id,id,owner:owner.login,name,defaultBranch};
 }
 
-function syncMessage(repositoryId=repository.id){
-    return {type:"github.syncSample",accountId:user.id,repositoryId};
+function syncMessage(repositoryId=repository.id,sampleKey="wrong-answer"){
+    return {type:"github.syncSample",accountId:user.id,repositoryId,sampleKey};
 }
 
 async function mockWorker(context){
@@ -156,7 +156,7 @@ test("rejects revoked repository access even with a cached eligible repository",
     const {request}=await mockWorker(context);
     const listed=await request("github.repositories");
     assert.equal(listed.selected?.id,repository.id);
-    assert.equal(listed.sampleSyncAvailable,true);
+    assert.equal(listed.sampleSyncOptions?.length,8);
     routes[repositoriesPath]=()=>Response.json({repositories:[otherRepository]});
     assertFailed(await request(syncMessage()),/write access|available|permission/i);
     assert.equal(calls.filter((call)=>call===repositoriesPath).length,2);
@@ -181,12 +181,12 @@ test("checks the selected repository and disables sample synchronization for ord
     assertFailed(await request(syncMessage()),/select|destination|repository/i);
     local[selectionKey]=selection(otherRepository);
     assertFailed(await request(syncMessage(otherRepository.id)),/Arif-kemal\/Leet2Git-Creation-Test/i);
-    assert.notEqual((await request("github.repositories")).sampleSyncAvailable,true);
+    assert.equal((await request("github.repositories")).sampleSyncOptions,undefined);
     local[selectionKey]=selection(repository);
     options.installType="normal";
     await restart();
     assertFailed(await request(syncMessage()),/development|available|unpacked/i);
-    assert.notEqual((await request("github.repositories")).sampleSyncAvailable,true);
+    assert.equal((await request("github.repositories")).sampleSyncOptions,undefined);
     assert.deepEqual(writeCalls(calls),[]);
     assert.ok(!calls.some((call)=>call.includes("/git/")));
 });
@@ -202,6 +202,30 @@ test("does not accept sample-sync requests from unauthorized extension senders",
     }
     assert.equal(await request({...syncMessage(),repositoryId:"101"}),undefined);
     assert.deepEqual(calls,[]);
+});
+
+test("uses only the selected development fixture and targets the new problem directory",async(context)=>{
+    const {request}=await mockWorker(context);
+    const routes={...authRoutes(),...gitRoutes()};
+    let written;
+    routes[postTree]=async(request)=>{
+        written=await request.json();
+        return Response.json({sha:newTree},{status:201});
+    };
+    const calls=mockGitHub(context,routes);
+    assertFailed(await request(syncMessage(repository.id,"unknown")),/available development sample/i);
+    assert.deepEqual(calls,[]);
+
+    const listed=await request("github.repositories");
+    const option=listed.sampleSyncOptions.find(({key})=>key==="javascript");
+    assert.deepEqual(Object.keys(option).sort(),["key","label"]);
+    assert.match(option.label,/JavaScript.*Accepted/);
+    const result=await request({...syncMessage(repository.id,option.key),submission:{code:"Untrusted input"}});
+    assert.equal(result.status,"synced",result.message);
+    const prefix="Easy/0009-palindrome-number/";
+    assert.deepEqual(written.tree.map(({path})=>path).sort(),[".leet2git.json","README.md","solution.js"].map((file)=>prefix+file));
+    assert.match(written.tree.find(({path})=>path.endsWith("solution.js")).content,/function isPalindrome/);
+    assert.equal(written.base_tree,oldTree);
 });
 
 test("rejects a concurrent sample sync and completes against the original selection before changing it",async(context)=>{
@@ -296,9 +320,10 @@ test("verifies a lost reference-update response after a worker restart without r
     assert.equal(deferred.status,"uncertain",deferred.message);
     assert.deepEqual(local[pendingKey],{branch,previousSha:oldCommit,commitSha:newCommit});
     verificationUnavailable=false;
-    const recovered=await request(syncMessage());
+    const recovered=await request(syncMessage(repository.id,"runtime-error"));
     assert.equal(recovered.status,"synced",recovered.message);
     assert.equal(recovered.commitSha,newCommit);
+    assert.equal(recovered.verifiedPrevious,true);
     assert.ok(calls.slice(recoveryIndex).includes(getRef));
     assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
     assert.equal(local[pendingKey],undefined);
