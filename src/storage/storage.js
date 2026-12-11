@@ -49,8 +49,14 @@ export async function readPendingReferenceUpdate(repositoryId){
     return stored[key];
 }
 
-export function savePendingReferenceUpdate(repositoryId,{branch,previousSha,commitSha,indexState,indexUpdated,indexWarning}){
+export function savePendingReferenceUpdate(repositoryId,{branch,previousSha,commitSha,queueId,accountId,indexState,indexUpdated,indexWarning}){
     const pending={branch,previousSha,commitSha};
+    if(typeof queueId==="string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(queueId)){
+        pending.queueId=queueId;
+    }
+    if(Number.isSafeInteger(accountId) && accountId>0){
+        pending.accountId=accountId;
+    }
     if(indexState){
         pending.indexState=indexState;
     }

@@ -296,6 +296,10 @@ async function planIndexUpdate(request,readTree,rootSha,folder,metadata,allowIni
         }
         return {file:{path:indexPath,content:updated},indexReady:true,indexVerified:true,indexUpdated:true};
     }catch(error){
+        const {status}=error;
+        if(error.rateLimited || error.code==="network" || [401,408,429].includes(status) || (status>=500 && status<600)){
+            throw error;
+        }
         const indexWarning=error instanceof IndexConflictError?`README index skipped. ${error.message}`:
             "README index skipped because Leet2Git could not verify the root README or managed problem data.";
         return {...(indexReady?{indexReady:true}:{}),indexWarning};
@@ -414,6 +418,8 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
         if(error.status===undefined || error.status===408 || error.status>=500){
             const uncertain=new GitHubSyncError("referenceUpdateUncertain","GitHub could not confirm the branch update. Verify it before trying again.");
             uncertain.outcomeUnknown=true;
+            uncertain.retryAfterMs=error.retryAfterMs;
+            uncertain.retryAt=error.retryAt;
             throw uncertain;
         }
         if(error.code==="branchProtected"){

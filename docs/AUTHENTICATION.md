@@ -28,6 +28,8 @@ From the repository root, start the backend in the foreground. Stop it with Ctrl
 node --env-file="$HOME/.config/leet2git/auth.env" dev/auth-server.mjs
 ```
 
+If the backend says the loopback address is already in use, use the existing Leet2Git backend or stop the process occupying that port before starting another one.
+
 The authorization request uses `offline_access` to ask for an expiring GitHub App user token. The local backend requires an expiry in GitHub's response and discards the refresh token. Keep the environment file private and outside any extension package. [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
 
 ## Test in Chrome
@@ -68,7 +70,7 @@ Selections are saved by GitHub account ID. Future operations that use a saved se
 | 7. Python · Duplicate of sample 5 | Leaves the files and branch history unchanged. |
 | 8. Python · Older delayed Wrong Answer | Leaves the files and branch history unchanged. |
 
-Check that the original `Easy/0001-two-sum/` sample, root README, and any learning notes are intact. If a response is uncertain, the next click checks the prior update. Click again after verification to send the selected sample.
+Check that the original `Easy/0001-two-sum/` sample, root README, and any learning notes are intact. If a response is uncertain, the queue verifies the prior update before any new write to that repository.
 
 ## Test README indexing in Chrome
 
@@ -94,6 +96,20 @@ The index lives in a root `README.md` between `<!-- LEET2GIT:START -->` and `<!-
 An intact index generated with the earlier full-language layout remains valid. The compact layout takes effect the next time its index rows change.
 
 If the app reports a conflict, review the root README and the affected problem metadata. To recover an edited section, restore a known-good managed block from Git history while keeping personal text, or back up the block and manually remove it, including both markers and the hidden index comment. Then click **Disable README indexing** and **Enable README indexing** to approve initialization again. The next meaningful sync checks the managed problem directories and adds a new section. Unmanaged sample folders such as the original Two Sum remain excluded.
+
+## Test the persistent queue in Chrome
+
+1. Start the backend using the command above, reload the unpacked extension at `chrome://extensions`, and connect GitHub. Refresh repositories and select `Arif-kemal/Leet2Git-Creation-Test`. The App needs Contents read and write access, and the test branch needs an initial commit.
+2. Select a development sample and click **Sync sample solution**. Verify that the **Synchronization queue** returns to **Queue is empty** on confirmation. A sample with a meaningful change shows a commit link. A sample already synchronized can complete with **Nothing to update**.
+3. With GitHub connected and the test repository selected, disconnect the computer from the network. Open the popup if it closed and submit one sample while the local connection and selection are still displayed. Wait for **Retry scheduled**. Submit the same sample again and confirm that the pending count stays at one. Submit a different sample and confirm that the count increases to two. For easy comparison, use samples from different problems, such as **9. Same Tree** and **10. Add Two Numbers**.
+4. At `chrome://extensions`, click **Reload** while still offline. Reopen the popup and confirm the submissions are still pending and waiting for authentication. Restore the network and reconnect the original GitHub account. Keep the test repository selected and wait until the displayed retry deadline. Confirm that both eligible entries finish without a second sample click.
+5. Repeat the offline enqueue with another sample, close Chrome completely, and reopen it. Confirm the queue still shows pending work. Restore the network, connect the original account, and select the test repository. A saved retry deadline still applies after sign-in.
+6. To check repository isolation, queue a sample offline, restore the connection, and select another accessible repository before the retry deadline. Confirm the popup reports that the entry is waiting for its original destination and that the other repository receives no commit. If a second GitHub account is available, disconnect locally and connect it to verify that it cannot process or view the original entry's details. Reconnect the original account and select the test repository to finish.
+7. If the queue shows **Needs attention**, resolve the reported problem, then use **Retry sample** while connected to the original account and test repository. For an ambiguous update, the next eligible attempt checks GitHub for the existing commit first. Use the queue status and GitHub branch history to confirm the result.
+
+The queue has a limit of 50 entries and 2 MiB of UTF-8 JSON, including room for status updates. It stores validated source code in the local Chrome profile with trusted extension access. Authorization credentials stay in their existing authentication context. Confirmed entries are removed from the queue. A full queue reports the failure before contacting GitHub.
+
+Temporary failures get up to three automatic retries after the initial attempt, with delays of one, two, and four minutes. GitHub's valid retry headers can require a longer wait. An ambiguous attempt uses its next eligible slot to verify the old reference update. A confirmed absent commit can be retried in a separate slot. Blocked entries and entries that reach the automatic limit remain stored for review. A one-shot `alarms` wakeup handles deadlines and interrupted processing. Chrome can deliver an alarm later than its scheduled time. [Chrome alarms](https://developer.chrome.com/docs/extensions/reference/api/alarms) · [GitHub rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
 ## Run automated tests
 

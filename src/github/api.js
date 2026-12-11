@@ -1,9 +1,47 @@
 export const githubApiUrl="https://api.github.com";
 const githubApiVersion="2026-03-10";
 
+function milliseconds(seconds){
+    if(typeof seconds==="string" && /^\d+$/.test(seconds)){
+        const value=Number(seconds)*1000;
+        if(Number.isSafeInteger(value)){
+            return value;
+        }
+    }
+}
+
+function retryAfter(headers){
+    const value=headers.get("Retry-After");
+    const delay=milliseconds(value);
+    if(delay!==undefined){
+        return {retryAfterMs:delay};
+    }
+    const date=new Date(value??NaN);
+    if(date.toUTCString()===value){
+        return {retryAt:date.getTime()};
+    }
+    return {};
+}
+
+function retryTiming(response){
+    const {status,headers}=response;
+    if(status!==403 && status!==408 && status!==429 && status<500){
+        return {};
+    }
+    const timing=retryAfter(headers);
+    const remaining=headers.get("X-RateLimit-Remaining");
+    if((status===403 || status===429) && (remaining==="0" || (status===429 && remaining===null))){
+        const reset=milliseconds(headers.get("X-RateLimit-Reset"));
+        if(reset!==undefined){
+            timing.retryAt=Math.max(timing.retryAt??0,reset);
+        }
+    }
+    return timing;
+}
+
 export async function classifyRateLimit(response,data){
     const {status,headers}=response;
-    if(status===429 || (status===403 && (headers.get("X-RateLimit-Remaining")==="0" || headers.has("Retry-After")))){
+    if(status===429 || (status===403 && (headers.get("X-RateLimit-Remaining")==="0" || Object.keys(retryAfter(headers)).length))){
         return {rateLimited:true};
     }
     if(status===403){
@@ -12,6 +50,12 @@ export async function classifyRateLimit(response,data){
             return {rateLimited:true};
         }
     }
+}
+
+function networkError(message){
+    const error=new Error(message);
+    error.code="network";
+    return error;
 }
 
 export async function githubRequest(path,{method="GET",headers,body,cache,signal,redirect,includeHeaders=false,classifyError}={}){
@@ -38,11 +82,12 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
     try{
         response=await fetch(request);
     }catch{
-        throw new Error("Network error while contacting the GitHub API.");
+        throw networkError("Network error while contacting the GitHub API.");
     }
     if(!response.ok){
         const error=new Error(`GitHub API request failed with HTTP ${response.status}.`);
         error.status=response.status;
+        Object.assign(error,retryTiming(response));
         if(classifyError){
             Object.assign(error,await classifyError(response).catch(()=>{}));
         }
@@ -55,7 +100,7 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
     try{
         responseBody=await response.text();
     }catch{
-        throw new Error("Network error while reading the GitHub API response.");
+        throw networkError("Network error while reading the GitHub API response.");
     }
     let data=null;
     if(responseBody!==""){

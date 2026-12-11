@@ -25,7 +25,11 @@ Manage problem files through versioned `.leet2git.json` metadata and verify thei
 
 Offer automatic indexing as a per-account, per-repository opt-in. Use verified problem metadata to group solutions by difficulty and order them by numeric problem ID. Count development samples separately. Publish a changed index with the submission files in the same commit and preserve personal README content. See the [manual verification and recovery instructions](AUTHENTICATION.md#test-readme-indexing-in-chrome).
 
+## Persistent synchronization queue
+
+Save validated submissions locally before attempting GitHub writes. Process eligible entries in FIFO order for their original account and selected repository. Use bounded retries and verify ambiguous branch updates before another write. Keep blocked work available for review and remove confirmed entries. [Queue limits and Chrome walkthrough](AUTHENTICATION.md#test-the-persistent-queue-in-chrome)
+
 ## Release checklist
 
-- Remove the development sample fixtures and the worker import, sample action, sample recovery storage, and popup selector before packaging a production release.
+- Remove the development sample fixtures, sample actions, and sample selector before packaging a production release. Keep publication recovery compatible with pending queue entries.
 - After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).

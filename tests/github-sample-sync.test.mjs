@@ -14,6 +14,8 @@ const installation={id:77,permissions:{contents:"write"},suspended_at:null};
 const selectionKey=`githubRepository:${user.id}`;
 const indexKey=`githubReadmeIndex:${user.id}:${repository.id}`;
 const pendingKey=`githubSampleReferenceUpdate:${repository.id}`;
+const queueKey="githubSyncQueue";
+const alarmName="leet2git.syncQueue";
 const installationsPath="GET /user/installations?per_page=100";
 const repositoriesPath=`GET /user/installations/${installation.id}/repositories?per_page=100`;
 const repoPath=`/repos/${user.login}/${repository.name}`;
@@ -44,43 +46,89 @@ function indexMessage(enabled,repositoryId=repository.id,accountId=user.id){
     return {type:"github.setReadmeIndex",accountId,repositoryId,enabled};
 }
 
+function retryMessage(id,repositoryId=repository.id,accountId=user.id){
+    return {type:"github.retryQueue",id,accountId,repositoryId};
+}
+
+function flushEvents(){
+    return new Promise((resolve)=>setImmediate(resolve));
+}
+
 async function mockWorker(context){
+    const clock={now:Date.parse("2026-01-01T12:00:00Z")};
+    context.mock.method(Date,"now",()=>clock.now);
     const sessionData={githubSession:session()};
     const local={[selectionKey]:selection(repository)};
     const options={installType:"development"};
+    const alarms=new Map();
+    const events={};
+    const notifications=[];
+    function event(name){
+        return {addListener:(callback)=>{events[name]=callback;}};
+    }
     function storageArea(data){
         return {
             async setAccessLevel({accessLevel}){assert.equal(accessLevel,"TRUSTED_CONTEXTS");},
-            async get(key){return {[key]:data[key]};},
-            async set(items){Object.assign(data,items);},
+            async get(key){return {[key]:structuredClone(data[key])};},
+            async set(items){
+                if(data===local){
+                    await options.beforeSet?.(items);
+                }
+                Object.assign(data,structuredClone(items));
+            },
             async remove(key){delete data[key];}
         };
     }
     const extensionId="abcdefghijklmnopabcdefghijklmnop";
     const origin=`chrome-extension://${extensionId}`;
     const popupSender={id:extensionId,origin,url:`${origin}/src/popup/popup.html`,frameId:0};
-    let listener;
     globalThis.chrome={
         storage:{session:storageArea(sessionData),local:storageArea(local)},
         management:{getSelf:async()=>options},
+        alarms:{
+            async create(name,{when,delayInMinutes}){
+                alarms.set(name,{name,scheduledTime:when??clock.now+delayInMinutes*60000});
+            },
+            async get(name){return alarms.get(name);},
+            async getAll(){return [...alarms.values()];},
+            async clear(name){return alarms.delete(name);},
+            onAlarm:event("alarm")
+        },
         runtime:{
             id:extensionId,getURL:(path)=>`${origin}/${path}`,
-            onMessage:{addListener:(callback)=>{listener=callback;}},sendMessage:async()=>{}
+            onMessage:event("message"),onStartup:event("startup"),onInstalled:event("installed"),
+            sendMessage:async(message)=>{notifications.push(message);}
         }
     };
-    context.after(()=>delete globalThis.chrome);
+    context.after(async()=>{
+        await flushEvents();
+        delete globalThis.chrome;
+    });
     async function restart(){
+        await flushEvents();
+        for(const name of Object.keys(events)){
+            delete events[name];
+        }
         await import(`../src/background/service-worker.js?sample-sync-test=${++workerNumber}`);
+        await flushEvents();
     }
     await restart();
     function request(message,sender=popupSender){
         return new Promise((resolve)=>{
-            if(!listener(message,sender,resolve)){
+            if(!events.message(message,sender,resolve)){
                 resolve(undefined);
             }
         });
     }
-    return {request,restart,popupSender,options,sessionData,local};
+    async function fireAlarm(name=alarmName){
+        const alarm=alarms.get(name);
+        assert.ok(alarm,`No scheduled alarm named ${name}`);
+        assert.equal(typeof events.alarm,"function");
+        clock.now=Math.max(clock.now,alarm.scheduledTime);
+        alarms.delete(name);
+        await events.alarm(alarm);
+    }
+    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications};
 }
 
 function mockGitHub(context,routes={}){
@@ -141,43 +189,142 @@ function assertFailed(result,reason){
     assert.doesNotMatch(JSON.stringify(result),/ghu_|accessToken/);
 }
 
+function queuedEntries(local){
+    return local[queueKey]?.entries??[];
+}
+
+async function waitFor(condition,message){
+    const deadline=performance.now()+1000;
+    while(performance.now()<deadline){
+        const result=condition();
+        if(result){
+            return result;
+        }
+        await new Promise((resolve)=>setTimeout(resolve,1));
+    }
+    assert.fail(message);
+}
+
 test("requires a current GitHub session before sample synchronization",async(context)=>{
-    const calls=mockGitHub(context,{"GET /user":()=>new Response(token,{status:401})});
-    const {request,sessionData}=await mockWorker(context);
+    const routes={"GET /user":()=>new Response(token,{status:401})};
+    const calls=mockGitHub(context,routes);
+    const {request,sessionData,local}=await mockWorker(context);
     delete sessionData.githubSession;
     assertFailed(await request(syncMessage()),/connect|session/i);
     sessionData.githubSession=session(Date.now()-1000);
     assertFailed(await request(syncMessage()),/expired|invalid/i);
     assert.equal(sessionData.githubSession,undefined);
     assert.deepEqual(calls,[]);
+    assert.deepEqual(queuedEntries(local),[]);
     sessionData.githubSession=session();
-    assertFailed(await request(syncMessage()),/connect|session/i);
+    assertFailed(await request(syncMessage()),/connect|session|authentication/i);
     assert.equal(sessionData.githubSession,undefined);
     assert.deepEqual(calls,["GET /user"]);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
+    assert.equal(queuedEntries(local)[0].failure,"authentication");
+
+    Object.assign(routes,authRoutes(),gitRoutes());
+    sessionData.githubSession=session();
+    assert.equal((await request("github.connect")).state,"connected");
+    await waitFor(()=>queuedEntries(local).length===0,"Reconnecting did not resume the saved submission.");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
 });
 
 test("rejects revoked repository access even with a cached eligible repository",async(context)=>{
     const routes=authRoutes();
     const calls=mockGitHub(context,routes);
-    const {request}=await mockWorker(context);
+    const {request,local,alarms}=await mockWorker(context);
     const listed=await request("github.repositories");
     assert.equal(listed.selected?.id,repository.id);
     assert.deepEqual(listed.sampleSyncOptions,sampleOptions);
     routes[repositoriesPath]=()=>Response.json({repositories:[otherRepository]});
-    assertFailed(await request(syncMessage()),/write access|available|permission/i);
+    assertFailed(await request(syncMessage()),/write access|available|permission|repository access/i);
     assert.equal(calls.filter((call)=>call===repositoriesPath).length,2);
     assert.equal(calls.filter((call)=>call==="GET /user").length,2);
     assert.deepEqual(writeCalls(calls),[]);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
+    assert.equal(queuedEntries(local)[0].failure,"repositoryAccess");
+    assert.equal(alarms.has(alarmName),false);
 });
 
 test("reports rate limits and network failures without exposing request details",async(context)=>{
-    const routes={"GET /user":()=>Response.json({message:token},{status:403,headers:{"Retry-After":"60"}})};
+    const routes={"GET /user":()=>Response.json({message:token},{status:403,headers:{"Retry-After":"180"}})};
     const calls=mockGitHub(context,routes);
-    const {request}=await mockWorker(context);
-    assertFailed(await request(syncMessage()),/rate limit/i);
+    const {request,local,alarms,clock,fireAlarm}=await mockWorker(context);
+    const limited=await request(syncMessage());
+    assert.equal(limited.status,"queued",limited.message);
+    assert.match(limited.message,/rate limit/i);
+    assert.equal(queuedEntries(local)[0].state,"retry");
+    assert.equal(queuedEntries(local)[0].failure,"rateLimit");
+    assert.equal(queuedEntries(local)[0].nextAt,clock.now+180000);
+    assert.equal(alarms.get(alarmName)?.scheduledTime,clock.now+180000);
     routes["GET /user"]=()=>{throw new Error(token);};
-    assertFailed(await request(syncMessage()),/connection|network/i);
+    const disconnected=await request(syncMessage(repository.id,"runtime-error"));
+    assert.equal(disconnected.status,"queued",disconnected.message);
+    assert.equal(queuedEntries(local)[1].state,"queued");
+    assert.deepEqual(calls,["GET /user"]);
+    await fireAlarm();
+    await waitFor(()=>queuedEntries(local)[0]?.failure==="network","The network retry did not persist its failure.");
+    assert.equal(queuedEntries(local)[0].state,"retry");
+    assert.equal(queuedEntries(local)[0].attempts,2);
+    assert.equal(queuedEntries(local)[0].nextAt,clock.now+120000);
+    await waitFor(()=>alarms.get(alarmName)?.scheduledTime===clock.now+60000,"The worker did not rearm for the later eligible entry.");
+    const status=await request("github.queueStatus");
+    assert.match(status.entries[0].message,/connection/i);
+    assert.doesNotMatch(JSON.stringify([limited,disconnected,status,queuedEntries(local)]),/ghu_|accessToken/);
     assert.deepEqual(calls,["GET /user","GET /user"]);
+});
+
+test("recreates a lost retry alarm on reload and stops automatic retries at the attempt limit",async(context)=>{
+    const calls=mockGitHub(context,{"GET /user":()=>{throw new Error("Offline.");}});
+    const {request,local,restart,alarms,clock,fireAlarm,events}=await mockWorker(context);
+    assert.equal(typeof events.startup,"function");
+    assert.equal(typeof events.installed,"function");
+    assert.equal((await request(syncMessage())).status,"queued");
+    const [saved]=queuedEntries(local);
+    assert.equal(saved.nextAt,clock.now+60000);
+    alarms.clear();
+    await restart();
+    await waitFor(()=>alarms.get(alarmName)?.scheduledTime===saved.nextAt,"The restarted worker did not restore the retry alarm.");
+    assert.deepEqual(calls,["GET /user"]);
+
+    for(const [attempt,delay] of [[2,120000],[3,240000]]){
+        await fireAlarm();
+        await waitFor(()=>queuedEntries(local)[0]?.attempts===attempt &&
+            alarms.get(alarmName)?.scheduledTime===clock.now+delay,"The next retry deadline was not scheduled.");
+    }
+    await fireAlarm();
+    await waitFor(()=>queuedEntries(local)[0]?.state==="blocked" && !alarms.has(alarmName),"The retry limit did not stop the queue.");
+    assert.equal(calls.length,4);
+    assert.equal(queuedEntries(local)[0].id,saved.id);
+    assert.equal(queuedEntries(local)[0].failure,"retryLimit");
+    assert.equal(queuedEntries(local)[0].submission.code,saved.submission.code);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("retains a capped rate-limited entry for manual retry after the cooldown",async(context)=>{
+    const routes={...authRoutes(),...gitRoutes(),"GET /user":()=>new Response(null,{status:429,headers:{"Retry-After":"180"}})};
+    const calls=mockGitHub(context,routes);
+    const {request,local,alarms,clock,fireAlarm}=await mockWorker(context);
+    assert.equal((await request(syncMessage())).status,"queued");
+    for(const [attempt,delay] of [[2,180000],[3,240000]]){
+        await fireAlarm();
+        await waitFor(()=>queuedEntries(local)[0]?.attempts===attempt &&
+            alarms.get(alarmName)?.scheduledTime===clock.now+delay,"The rate-limit retry was not scheduled.");
+    }
+    await fireAlarm();
+    await waitFor(()=>queuedEntries(local)[0]?.state==="blocked" && !alarms.has(alarmName),"The rate-limit cap did not stop automatic retries.");
+    const [entry]=queuedEntries(local);
+    assert.equal(entry.failure,"rateLimit");
+    assert.equal((await request("github.queueStatus")).entries[0].canRetry,false);
+    assertFailed(await request(retryMessage(entry.id)),/deadline/i);
+    assert.deepEqual(calls,Array(4).fill("GET /user"));
+
+    clock.now=entry.nextAt;
+    assert.equal((await request("github.queueStatus")).entries[0].canRetry,true);
+    routes["GET /user"]=()=>Response.json(user);
+    assert.equal((await request(retryMessage(entry.id))).status,"synced");
+    assert.deepEqual(queuedEntries(local),[]);
 });
 
 test("checks the selected repository and disables sample synchronization for ordinary repositories and packed builds",async(context)=>{
@@ -195,6 +342,7 @@ test("checks the selected repository and disables sample synchronization for ord
     assert.equal((await request("github.repositories")).sampleSyncOptions,undefined);
     assert.deepEqual(writeCalls(calls),[]);
     assert.ok(!calls.some((call)=>call.includes("/git/")));
+    assert.deepEqual(queuedEntries(local),[]);
 });
 
 test("does not accept sample-sync requests from unauthorized extension senders",async(context)=>{
@@ -205,6 +353,8 @@ test("does not accept sample-sync requests from unauthorized extension senders",
         {...popupSender,url:`${popupSender.origin}/src/other.html`},{...popupSender,frameId:1}
     ]){
         assert.equal(await request(syncMessage(),sender),undefined);
+        assert.equal(await request("github.queueStatus",sender),undefined);
+        assert.equal(await request(retryMessage("123"),sender),undefined);
     }
     assert.equal(await request({...syncMessage(),repositoryId:"101"}),undefined);
     assert.deepEqual(calls,[]);
@@ -253,11 +403,17 @@ test("isolates README approval between authenticated accounts on the same reposi
 });
 
 test("uses only the selected development fixture and targets the new problem directory",async(context)=>{
-    const {request}=await mockWorker(context);
+    const {request,local,notifications}=await mockWorker(context);
     const routes={...authRoutes(),...gitRoutes()};
     let written;
-    routes[postTree]=async(request)=>{
-        written=await request.json();
+    routes[postTree]=async(remoteRequest)=>{
+        assert.equal(queuedEntries(local)[0].accountId,user.id);
+        assert.equal(queuedEntries(local)[0].repository.id,repository.id);
+        assert.equal(queuedEntries(local)[0].state,"processing");
+        const status=await request("github.queueStatus");
+        assert.equal(status.entries[0].state,"processing");
+        assert.equal(status.lastResult,undefined);
+        written=await remoteRequest.json();
         return Response.json({sha:newTree},{status:201});
     };
     const calls=mockGitHub(context,routes);
@@ -274,6 +430,124 @@ test("uses only the selected development fixture and targets the new problem dir
     assert.deepEqual(written.tree.map(({path})=>path).sort(),[".leet2git.json","README.md","solution.js"].map((file)=>prefix+file));
     assert.match(written.tree.find(({path})=>path.endsWith("solution.js")).content,/function isPalindrome/);
     assert.equal(written.base_tree,oldTree);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal((await request("github.queueStatus")).lastResult?.commitSha,newCommit);
+    assert.ok(notifications.includes("github.queueChanged"));
+});
+
+test("never contacts GitHub when the submission cannot be stored",async(context)=>{
+    const calls=mockGitHub(context);
+    const {request,local,options}=await mockWorker(context);
+    options.beforeSet=(items)=>{
+        if(Object.hasOwn(items,queueKey)){
+            throw new Error(token);
+        }
+    };
+    assertFailed(await request(syncMessage()),/save|storage|queue/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.deepEqual(calls,[]);
+});
+
+test("can enqueue a different sample during synchronization and processes both in FIFO order",async(context)=>{
+    const started=Promise.withResolvers();
+    const resume=Promise.withResolvers();
+    const finalTree="e".repeat(40);
+    const finalCommit="f".repeat(40);
+    const easyTree="1".repeat(40);
+    let head=oldCommit;
+    const posted=[];
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>ref(head),
+        [getTree]:async()=>{
+            started.resolve();
+            await resume.promise;
+            return emptyTree();
+        },
+        [`GET ${repoPath}/git/commits/${newCommit}`]:()=>Response.json({sha:newCommit,tree:{sha:newTree}}),
+        [`GET ${repoPath}/git/trees/${newTree}`]:()=>Response.json({sha:newTree,truncated:false,tree:[{path:"Easy",mode:"040000",type:"tree",sha:easyTree}]}),
+        [postTree]:async(request)=>{
+            const tree=await request.json();
+            posted.push(tree);
+            return Response.json({sha:head===oldCommit?newTree:finalTree},{status:201});
+        },
+        [postCommit]:async(request)=>{
+            const {tree,parents}=await request.json();
+            assert.deepEqual(parents,[head]);
+            return Response.json({sha:head===oldCommit?newCommit:finalCommit,tree:{sha:tree},parents:[{sha:head}]},{status:201});
+        },
+        [`GET ${repoPath}/branches/${branch}`]:()=>Response.json({name:branch,protected:false,commit:{sha:head}}),
+        [patchRef]:async(request)=>{
+            const {sha,force}=await request.json();
+            assert.equal(force,false);
+            head=sha;
+            return ref(sha);
+        }
+    });
+    const {request,local}=await mockWorker(context);
+    const first=request(syncMessage());
+    await Promise.race([started.promise,first.then((result)=>assert.fail(result.message))]);
+    try{
+        const second=await request(syncMessage(repository.id,"add-two-numbers"));
+        assert.equal(second.status,"queued",second.message);
+        assert.deepEqual(queuedEntries(local).map(({submission,state})=>[submission.problemId,state]),[[9,"processing"],[2,"queued"]]);
+        assert.deepEqual(writeCalls(calls),[]);
+        resume.resolve();
+        assert.equal((await first).status,"synced");
+        await waitFor(()=>queuedEntries(local).length===0,"The queued second sample was not processed.");
+        assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef,postTree,postCommit,patchRef]);
+        assert.deepEqual(posted.map(({base_tree:base,tree})=>[base,tree[0].path.split("/").slice(0,2).join("/")]),[
+            [oldTree,"Easy/0009-palindrome-number"],[newTree,"Medium/0002-add-two-numbers"]
+        ]);
+        assert.equal(head,finalCommit);
+    }finally{
+        resume.resolve();
+    }
+});
+
+test("restores an interrupted queue after reload and waits for authentication and original selection",async(context)=>{
+    const routes={...authRoutes(),...gitRoutes(),"GET /user":()=>{throw new Error("Offline.");}};
+    const calls=mockGitHub(context,routes);
+    const {request,local,sessionData,restart,clock}=await mockWorker(context);
+    assert.equal((await request(syncMessage())).status,"queued");
+    const [entry]=queuedEntries(local);
+    local[queueKey].entries=[{...entry,state:"processing"}];
+    delete local[queueKey].entries[0].nextAt;
+    delete local[queueKey].entries[0].failure;
+    const nextUser={id:88,login:"different-user"};
+    sessionData.githubSession={...session(),user:nextUser};
+    local[`githubRepository:${nextUser.id}`]={...selection(repository),accountId:nextUser.id};
+    routes["GET /user"]=()=>Response.json(nextUser);
+    const before=calls.length;
+    await restart();
+    const otherAccountStatus=await request("github.queueStatus");
+    assert.equal(otherAccountStatus.entries.length,0);
+    assert.equal(otherAccountStatus.waitingCount,1);
+    assert.equal(queuedEntries(local)[0].accountId,user.id);
+    assert.equal((await request(retryMessage(entry.id,repository.id,nextUser.id))).status,"failed");
+
+    delete sessionData.githubSession;
+    await restart();
+    const disconnected=await request("github.queueStatus");
+    assert.equal(disconnected.entries.length,0);
+    assert.match(disconnected.waitingMessage,/authentication/i);
+    assert.equal(queuedEntries(local)[0].id,entry.id);
+    assert.equal(calls.length,before);
+
+    sessionData.githubSession=session();
+    local[selectionKey]=selection(otherRepository);
+    routes["GET /user"]=()=>Response.json(user);
+    await restart();
+    const otherRepositoryStatus=await request("github.queueStatus");
+    assert.equal(otherRepositoryStatus.entries.length,0);
+    assert.equal(queuedEntries(local)[0].repository.id,repository.id);
+    assert.deepEqual(writeCalls(calls),[]);
+
+    clock.now+=360000;
+    const restored=await request({type:"github.selectRepository",accountId:user.id,repositoryId:repository.id});
+    assert.equal(restored.selected?.id,repository.id);
+    await waitFor(()=>queuedEntries(local).length===0,"The original selection did not resume the stored submission.");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
 });
 
 test("publishes the explicit README opt-in with the submission and consumes that approval",async(context)=>{
@@ -307,7 +581,7 @@ test("publishes the explicit README opt-in with the submission and consumes that
     assert.deepEqual(local[indexKey],{enabled:true,verifiedHead});
 });
 
-test("rejects a concurrent sample sync and completes against the original selection before changing it",async(context)=>{
+test("deduplicates a concurrent sample sync and completes against the original selection before changing it",async(context)=>{
     const started=Promise.withResolvers();
     const resume=Promise.withResolvers();
     const calls=mockGitHub(context,{
@@ -322,7 +596,9 @@ test("rejects a concurrent sample sync and completes against the original select
     const first=request(syncMessage());
     await Promise.race([started.promise,first.then((result)=>assert.fail(result.message))]);
     try{
-        assertFailed(await request(syncMessage()),/in progress|already|synchronizing/i);
+        const duplicate=await request(syncMessage());
+        assert.equal(duplicate.status,"queued",duplicate.message);
+        assert.equal(queuedEntries(local).length,1);
         const changing=request({type:"github.selectRepository",accountId:user.id,repositoryId:otherRepository.id});
         assert.equal(local[selectionKey].id,repository.id);
         resume.resolve();
@@ -348,10 +624,11 @@ test("stops before writing if the saved selection changes during snapshot inspec
     });
     assertFailed(await request(syncMessage()),/select|destination|repository/i);
     assert.deepEqual(writeCalls(calls),[]);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
 });
 
 test("stops remaining writes if the authenticated account changes after writing the tree",async(context)=>{
-    const {request,sessionData}=await mockWorker(context);
+    const {request,sessionData,local}=await mockWorker(context);
     const calls=mockGitHub(context,{
         ...authRoutes(),...gitRoutes(),
         [postTree]:()=>{
@@ -359,24 +636,43 @@ test("stops remaining writes if the authenticated account changes after writing 
             return Response.json({sha:newTree},{status:201});
         }
     });
-    assertFailed(await request(syncMessage()),/account|session/i);
+    assertFailed(await request(syncMessage()),/account|session|authentication/i);
     assert.deepEqual(writeCalls(calls),[postTree]);
     assert.equal(sessionData.githubSession.user.id,88);
+    assert.equal(queuedEntries(local)[0].accountId,user.id);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
 });
 
-test("reports a protected branch rejection and clears the pending update",async(context)=>{
-    const calls=mockGitHub(context,{
+test("keeps a protected branch rejection for a deliberate retry and clears its pending update",async(context)=>{
+    const routes={
         ...authRoutes(),...gitRoutes(),
         [patchRef]:()=>Response.json({message:`GH013 Repository rule violations found. ${token}`},{status:422})
-    });
-    const {request,local}=await mockWorker(context);
+    };
+    const calls=mockGitHub(context,routes);
+    const {request,local,alarms}=await mockWorker(context);
     assertFailed(await request(syncMessage()),/protected|protects/i);
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
     assert.equal(local[pendingKey],undefined);
+    assert.equal(queuedEntries(local)[0].state,"blocked");
+    assert.equal(queuedEntries(local)[0].failure,"branchProtected");
+    assert.equal(alarms.has(alarmName),false);
+
+    const status=await request("github.queueStatus");
+    const [blocked]=status.entries;
+    assert.equal(blocked.id,queuedEntries(local)[0].id);
+    assert.equal(blocked.canRetry,true);
+    assert.match(blocked.message,/protect/i);
+    assert.doesNotMatch(JSON.stringify(status),/ghu_|accessToken|submissionId|"code"/);
+    const count=calls.length;
+    await request(retryMessage(blocked.id,repository.id,88));
+    assert.equal(calls.length,count);
+    routes[patchRef]=()=>ref(newCommit);
+    assert.equal((await request(retryMessage(blocked.id))).status,"synced");
+    assert.deepEqual(queuedEntries(local),[]);
 });
 
 test("verifies a lost reference-update response after a worker restart without repeating writes",async(context)=>{
-    const {request,restart,local}=await mockWorker(context);
+    const {request,restart,local,alarms,clock,fireAlarm}=await mockWorker(context);
     let published=false;
     let verificationUnavailable=true;
     const calls=mockGitHub(context,{
@@ -390,26 +686,43 @@ test("verifies a lost reference-update response after a worker restart without r
     const uncertain=await request(syncMessage());
     assert.equal(uncertain.status,"uncertain",uncertain.message);
     assert.match(uncertain.message,/verify|confirm|check/i);
-    assert.deepEqual(local[pendingKey],{branch,previousSha:oldCommit,commitSha:newCommit});
+    const [entry]=queuedEntries(local);
+    assert.equal(entry.state,"uncertain");
+    const journal={branch,previousSha:oldCommit,commitSha:newCommit,queueId:entry.id,accountId:user.id};
+    assert.deepEqual(local[pendingKey],journal);
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
 
-    await restart();
     const recoveryIndex=calls.length;
-    const deferred=await request(syncMessage());
-    assert.equal(deferred.status,"uncertain",deferred.message);
-    assert.deepEqual(local[pendingKey],{branch,previousSha:oldCommit,commitSha:newCommit});
+    assert.ok(entry.nextAt>clock.now);
+    clock.now=entry.nextAt;
+    await restart();
+    await waitFor(()=>calls.slice(recoveryIndex).includes(getRef),"The restarted worker did not verify the pending reference.");
+    await waitFor(()=>queuedEntries(local)[0]?.state==="uncertain" && queuedEntries(local)[0]?.attempts===2 &&
+        alarms.get(alarmName)?.scheduledTime===queuedEntries(local)[0]?.nextAt,"Unsuccessful verification did not retain the uncertain outcome.");
+    assert.deepEqual(local[pendingKey],journal);
     verificationUnavailable=false;
-    const recovered=await request(syncMessage(repository.id,"runtime-error"));
-    assert.equal(recovered.status,"synced",recovered.message);
-    assert.equal(recovered.commitSha,newCommit);
-    assert.equal(recovered.verifiedPrevious,true);
-    assert.ok(calls.slice(recoveryIndex).includes(getRef));
+    await fireAlarm();
+    await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"A confirmed outcome was not removed from the queue.");
     assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
+    assert.equal(calls.slice(recoveryIndex).filter((call)=>call===getRef).length,2);
+});
+
+test("verifies a pre-queue publication marker without consuming the newly queued submission",async(context)=>{
+    const calls=mockGitHub(context,{...authRoutes(),...gitRoutes()});
+    const {request,local}=await mockWorker(context);
+    local[pendingKey]={branch,previousSha:"e".repeat(40),commitSha:oldCommit};
+    const result=await request(syncMessage());
+    assert.equal(result.status,"synced",result.message);
+    assert.equal(result.commitSha,newCommit);
+    assert.equal(result.verifiedPrevious,undefined);
+    assert.equal(calls.filter((call)=>call===getRef).length,2);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.deepEqual(queuedEntries(local),[]);
     assert.equal(local[pendingKey],undefined);
 });
 
-test("requires a separate click to retry after verifying a lost update did not publish the commit",async(context)=>{
-    const {request,local}=await mockWorker(context);
+test("schedules a separate eligible retry after verifying a lost update did not publish the commit",async(context)=>{
+    const {request,local,restart,alarms,clock,fireAlarm}=await mockWorker(context);
     const routes={...authRoutes(),...gitRoutes(),[patchRef]:()=>{
         throw new Error("Connection lost before the branch was updated.");
     }};
@@ -418,18 +731,27 @@ test("requires a separate click to retry after verifying a lost update did not p
     assert.ok(local[pendingKey]);
 
     const recoveryIndex=calls.length;
-    assertFailed(await request(syncMessage()),/previous commit is absent/i);
+    clock.now=queuedEntries(local)[0].nextAt;
+    await restart();
+    await waitFor(()=>queuedEntries(local)[0]?.state==="retry" &&
+        alarms.get(alarmName)?.scheduledTime===queuedEntries(local)[0]?.nextAt,"Verification did not schedule a separate retry.");
     assert.deepEqual(calls.slice(recoveryIndex),["GET /user",installationsPath,repositoriesPath,getRef]);
     assert.equal(local[pendingKey],undefined);
+    const [scheduled]=queuedEntries(local);
+    assert.ok(scheduled.nextAt>clock.now);
+    const afterVerify=calls.length;
+    await request(retryMessage(scheduled.id));
+    assert.equal(calls.length,afterVerify);
+    assert.equal(queuedEntries(local)[0].nextAt,scheduled.nextAt);
 
     routes[patchRef]=()=>ref(newCommit);
-    const result=await request(syncMessage());
-    assert.equal(result.status,"synced",result.message);
-    assert.equal(result.commitSha,newCommit);
+    await fireAlarm();
+    await waitFor(()=>queuedEntries(local).length===0,"The retry did not finish.");
+    assert.equal(writeCalls(calls.slice(afterVerify)).filter((call)=>call===patchRef).length,1);
 });
 
 test("verifies an ambiguous indexed commit after restart without reusing or losing approval",async(context)=>{
-    const {request,local,restart}=await mockWorker(context);
+    const {request,local,restart,clock}=await mockWorker(context);
     let published=false;
     const calls=mockGitHub(context,{
         ...authRoutes(),...gitRoutes(),
@@ -445,13 +767,44 @@ test("verifies an ambiguous indexed commit after restart without reusing or losi
     assert.equal(local[indexKey].approvalId,id);
     assert.deepEqual(local[pendingKey].indexState,{accountId:user.id,approvalId:id,verified:true});
     assert.equal(local[pendingKey].indexUpdated,true);
-    await restart();
     const recoveryIndex=calls.length;
-    const recovered=await request(syncMessage(repository.id,"runtime-error"));
-    assert.equal(recovered.status,"synced",recovered.message);
-    assert.equal(recovered.verifiedPrevious,true);
-    assert.equal(recovered.indexUpdated,true);
+    clock.now=queuedEntries(local)[0].nextAt;
+    await restart();
+    await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"Indexed recovery did not finish.");
+    assert.ok(calls.slice(recoveryIndex).includes(getRef));
     assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
     assert.deepEqual(local[indexKey],{enabled:true,verifiedHead:{branch,sha:newCommit}});
     assert.equal(local[pendingKey],undefined);
+});
+
+test("verifies publication after local completion fails and does not create a duplicate commit",async(context)=>{
+    const {request,local,restart,options,clock}=await mockWorker(context);
+    let head=oldCommit;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>ref(head),
+        [patchRef]:()=>{
+            head=newCommit;
+            return ref(head);
+        }
+    });
+    options.beforeSet=(items)=>{
+        if(Object.hasOwn(items,queueKey) && items[queueKey].entries.length===0){
+            throw new Error(token);
+        }
+    };
+    const result=await request(syncMessage());
+    assert.doesNotMatch(JSON.stringify(result),/ghu_|accessToken/);
+    assert.equal(head,newCommit);
+    assert.equal(queuedEntries(local).length,1);
+    assert.equal(local[pendingKey].queueId,queuedEntries(local)[0].id);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+
+    options.beforeSet=undefined;
+    const recoveryIndex=calls.length;
+    clock.now=queuedEntries(local)[0].nextAt;
+    await restart();
+    await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"The worker did not complete the confirmed local publication.");
+    assert.ok(calls.slice(recoveryIndex).includes(getRef));
+    assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
 });

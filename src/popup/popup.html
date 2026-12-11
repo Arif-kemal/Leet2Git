@@ -58,6 +58,12 @@
           <button id="github-sync-sample" type="button" aria-describedby="github-sample-destination" disabled>Sync sample solution</button>
         </section>
       </section>
+      <section id="github-sync-queue" aria-labelledby="github-queue-heading" hidden>
+        <h2 id="github-queue-heading">Synchronization queue</h2>
+        <p id="github-queue-status" role="status"></p>
+        <p id="github-queue-notice" role="status" hidden></p>
+        <ul id="github-queue-entries" hidden></ul>
+      </section>
       <div role="status">
         <p id="github-repository-creation-status"></p>
         <a id="github-created-repository" target="_blank" rel="noopener noreferrer" hidden></a>

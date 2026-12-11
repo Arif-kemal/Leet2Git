@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import {Server} from "node:http";
 import {Readable} from "node:stream";
 import {test} from "node:test";
-import {createAuthServer} from "../dev/auth-server.mjs";
+import {createAuthServer,startAuthServer} from "../dev/auth-server.mjs";
 import {authBackendUrl,authorizationLifetime,createPkceChallenge} from "../src/github/oauth.js";
 
 const extensionId="abcdefghijklmnopabcdefghijklmnop";
@@ -47,6 +48,26 @@ function rejectUnexpectedFetch(context){
 test("rejects backend configuration with a callback for another extension",()=>{
     assert.throws(()=>createAuthServer({...env,LEET2GIT_REDIRECT_URI:`${redirectUri}/extra`}),/exact GitHub callback URL/);
     assert.throws(()=>createAuthServer({...env,LEET2GIT_GITHUB_CLIENT_SECRET:""}),/Client ID and Client Secret/);
+});
+
+test("reports an occupied backend address without printing startup error details",(context)=>{
+    const exitCode=process.exitCode;
+    context.after(()=>{process.exitCode=exitCode;});
+    const log=context.mock.method(console,"error",()=>{});
+    let listenError;
+    context.mock.method(Server.prototype,"listen",function(){
+        this.emit("error",{code:listenError,message:"private startup detail"});
+        return this;
+    });
+    for(const [code,message] of [
+        ["EADDRINUSE",`The Leet2Git backend address ${authBackendUrl} is already in use.`],
+        ["EACCES","Could not start the Leet2Git backend on the loopback address."]
+    ]){
+        listenError=code;
+        startAuthServer(env);
+        assert.equal(process.exitCode,1);
+        assert.deepEqual(log.mock.calls.at(-1).arguments,[message]);
+    }
 });
 
 test("rejects requests without the expected Origin and Host before exchange",async(context)=>{

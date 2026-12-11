@@ -154,11 +154,13 @@ export function createAuthServer(env=process.env){
     });
 }
 
-if(import.meta.main){
+export function startAuthServer(env=process.env){
     try{
-        const server=createAuthServer();
-        server.once("error",()=>{
-            console.error("Could not start the Leet2Git backend on the loopback address.");
+        const server=createAuthServer(env);
+        server.once("error",(error)=>{
+            const message=error.code==="EADDRINUSE"?`The Leet2Git backend address ${authBackendUrl} is already in use.`:
+                "Could not start the Leet2Git backend on the loopback address.";
+            console.error(message);
             process.exitCode=1;
         });
         server.listen(Number(address.port),address.hostname,()=>{
@@ -168,4 +170,8 @@ if(import.meta.main){
         console.error("Check the GitHub App Client ID, Client Secret, Chrome extension origin, and callback URL in the backend environment.");
         process.exitCode=1;
     }
+}
+
+if(import.meta.main){
+    startAuthServer();
 }

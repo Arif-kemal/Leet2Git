@@ -55,7 +55,7 @@ function snapshot(contents,modes){
     return {root,trees,blobs};
 }
 
-function mockRepository(context,{files={},modes={},moveBranch=false,loseResponse=false}={}){
+function mockRepository(context,{files={},modes={},moveBranch=false,loseResponse=false,readmeRateLimit=false}={}){
     const contents=new Map(Object.entries(files));
     let current=snapshot(contents,modes);
     let head=sha("initial commit");
@@ -91,6 +91,9 @@ function mockRepository(context,{files={},modes={},moveBranch=false,loseResponse
         if(route.startsWith("GET /git/blobs/")){
             const {path,...blob}=current.blobs.get(key);
             blobs.push(path);
+            if(readmeRateLimit && path===rootPath){
+                return new Response(null,{status:429,headers:{"Retry-After":"120"}});
+            }
             return Response.json(blob);
         }
         if(route==="POST /git/trees"){
@@ -280,6 +283,12 @@ test("skips index initialization on corrupt metadata in a different problem",asy
     assert.equal(typeof result.indexWarning,"string");
     assert.ok(!contents.has(rootPath));
     assert.deepEqual(commits,[[solutionPath,readmePath,metadataPath]]);
+});
+
+test("preserves rate-limit timing and stops before writes if an index read is rate limited",async(context)=>{
+    const {routes}=mockRepository(context,{files:{[rootPath]:"My README\n"},readmeRateLimit:true});
+    await assert.rejects(sync(initial,{allowInitialize:true}),{status:429,rateLimited:true,retryAfterMs:120000});
+    assert.ok(routes.every((route)=>route.startsWith("GET ")));
 });
 
 test("a branch change prevents publication of both the solution and index",async(context)=>{

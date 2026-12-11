@@ -3,7 +3,7 @@
   "name": "Leet2Git",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
-  "permissions": ["identity", "storage"],
+  "permissions": ["identity", "storage", "alarms"],
   "host_permissions": ["https://api.github.com/*", "http://127.0.0.1/*"],
   "action": {
     "default_popup": "src/popup/popup.html"

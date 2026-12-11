@@ -79,13 +79,30 @@ select {
 
 #github-create-repository-options,
 #github-readme-index,
-#github-sample-sync {
+#github-sample-sync,
+#github-sync-queue {
   margin-top: 0.75rem;
 }
 
-#github-sample-heading {
+#github-sample-heading,
+#github-queue-heading {
   margin: 0;
   font-size: inherit;
+}
+
+#github-queue-notice:not([hidden]),
+#github-queue-entries li + li {
+  margin-top: 0.375rem;
+}
+
+#github-queue-entries {
+  margin: 0.375rem 0 0;
+  padding-left: 1rem;
+  overflow-wrap: anywhere;
+}
+
+#github-queue-entries button {
+  margin-top: 0.25rem;
 }
 
 summary {
