@@ -19,13 +19,32 @@
           <p id="github-repository-access-hint" hidden>Grant Leet2Git access to a repository you can write to, then refresh.</p>
         </div>
         <label id="github-repository-picker" hidden>
-          Available repositories
+          Use an existing repository
           <select id="github-repository"></select>
         </label>
         <button id="github-select-repository" type="button" hidden>Select repository</button>
         <button id="github-refresh-repositories" type="button">Refresh repositories</button>
         <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
+        <details id="github-create-repository-options">
+          <summary>Create a new repository</summary>
+          <form id="github-create-repository-form">
+            <label for="github-repository-name">Repository name</label>
+            <input id="github-repository-name" type="text" value="Leet2Git" maxlength="100" required autocomplete="off" spellcheck="false">
+            <label for="github-repository-visibility">Visibility</label>
+            <select id="github-repository-visibility">
+              <option value="private">Private</option>
+              <option value="public">Public</option>
+            </select>
+            <p id="github-repository-preview"></p>
+            <p>This creates a real repository on GitHub.</p>
+            <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
+          </form>
+        </details>
       </section>
+      <div role="status">
+        <p id="github-repository-creation-status"></p>
+        <a id="github-created-repository" target="_blank" rel="noopener noreferrer" hidden></a>
+      </div>
       <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
     </main>
   </body>

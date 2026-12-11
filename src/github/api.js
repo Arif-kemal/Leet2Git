@@ -1,7 +1,7 @@
 export const githubApiUrl="https://api.github.com";
 const githubApiVersion="2026-03-10";
 
-export async function githubRequest(path,{method="GET",headers,body,cache,signal,includeHeaders=false}={}){
+export async function githubRequest(path,{method="GET",headers,body,cache,signal,redirect,includeHeaders=false,classifyError}={}){
     if(typeof path!=="string" || !/^\/(?![\\/])/.test(path) || /[\t\r\n]/.test(path)){
         throw new TypeError("GitHub API path must start with a single slash.");
     }
@@ -20,7 +20,7 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
         requestHeaders.set("X-GitHub-Api-Version",githubApiVersion);
     }
 
-    const request=new Request(`${githubApiUrl}${path}`,{method,headers:requestHeaders,body,cache,signal});
+    const request=new Request(`${githubApiUrl}${path}`,{method,headers:requestHeaders,body,cache,signal,redirect});
     let response;
     try{
         response=await fetch(request);
@@ -28,10 +28,13 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
         throw new Error("Network error while contacting the GitHub API.");
     }
     if(!response.ok){
-        //release the response stream while keeping the HTTP error if cleanup fails
-        await response.body?.cancel().catch(()=>{});
         const error=new Error(`GitHub API request failed with HTTP ${response.status}.`);
         error.status=response.status;
+        if(classifyError){
+            Object.assign(error,await classifyError(response).catch(()=>{}));
+        }
+        //release the response stream while keeping the HTTP error if cleanup fails
+        await response.body?.cancel().catch(()=>{});
         throw error;
     }
 
@@ -49,7 +52,7 @@ export async function githubRequest(path,{method="GET",headers,body,cache,signal
             throw new Error("GitHub API response contained invalid JSON.");
         }
     }
-    return includeHeaders?{data,headers:response.headers}:data;
+    return includeHeaders?{data,headers:response.headers,status:response.status}:data;
 }
 
 export async function getRepository(owner,repo){

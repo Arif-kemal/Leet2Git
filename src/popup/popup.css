@@ -29,7 +29,8 @@ button:not([hidden]) {
 }
 
 button,
-#github-repository {
+input[type="text"],
+select {
   padding: 0.25rem 0.5rem;
   border: 1px solid #94a3b8;
   border-radius: 0.375rem;
@@ -39,7 +40,8 @@ button,
 }
 
 button:disabled,
-#github-repository:disabled {
+input[type="text"]:disabled,
+select:disabled {
   background-color: #f1f5f9;
   color: #64748b;
 }
@@ -48,20 +50,35 @@ button:disabled,
   margin-top: 0.75rem;
 }
 
-#github-selected-repository {
+#github-selected-repository,
+#github-repository-preview,
+#github-created-repository {
   overflow-wrap: anywhere;
 }
 
 #github-repository-status:not(:empty),
 #github-repository-access-hint:not([hidden]),
 #github-repository-picker:not([hidden]),
-#github-repositories a {
+#github-repositories a,
+#github-create-repository-form label,
+#github-create-repository-form p,
+#github-repository-creation-status:not(:empty),
+#github-created-repository:not([hidden]) {
   display: block;
   margin-top: 0.375rem;
 }
 
-#github-repository {
+input[type="text"],
+select {
   box-sizing: border-box;
   width: 100%;
   margin-top: 0.25rem;
+}
+
+#github-create-repository-options {
+  margin-top: 0.75rem;
+}
+
+summary {
+  cursor: pointer;
 }

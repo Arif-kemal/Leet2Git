@@ -1,5 +1,79 @@
 import {githubApiUrl,githubRequest} from "./api.js";
 
+function isRepositoryName(name){
+    return typeof name==="string" && name.length>0 && name.length<=100 && !/[^a-z0-9._-]/i.test(name) &&
+        name!=="." && name!==".." && !/\.(git|wiki)$/i.test(name);
+}
+
+export function validateRepositoryCreation(name,visibility){
+    if(!isRepositoryName(name)){
+        return "Enter a repository name with 1 to 100 letters, numbers, dots, hyphens, or underscores. Omit .git or .wiki at the end.";
+    }
+    if(visibility!=="public" && visibility!=="private"){
+        return "Choose public or private repository visibility.";
+    }
+}
+
+async function classifyCreationError(response){
+    const {status,headers}=response;
+    if(status===429 || (status===403 && (headers.get("X-RateLimit-Remaining")==="0" || headers.has("Retry-After")))){
+        return {rateLimited:true};
+    }
+    if(status===409){
+        return {nameConflict:true};
+    }
+    if(status===403 || status===422){
+        const data=await response.json();
+        if(status===403 && typeof data?.message==="string" && /\brate limit\b/i.test(data.message)){
+            return {rateLimited:true};
+        }
+        if(status===422 && Array.isArray(data?.errors) && data.errors.some((error)=>error?.field==="name" &&
+            (error.code==="already_exists" || (typeof error.message==="string" && /\balready exists\b/i.test(error.message))))){
+            return {nameConflict:true};
+        }
+    }
+}
+
+export async function createRepository(accessToken,name,visibility){
+    const validationError=validateRepositoryCreation(name,visibility);
+    if(validationError){
+        throw new TypeError(validationError);
+    }
+
+    const requestedPrivate=visibility==="private";
+    let result;
+    try{
+        result=await githubRequest("/user/repos",{
+            method:"POST",
+            headers:{Authorization:`Bearer ${accessToken}`,"Content-Type":"application/json"},
+            body:JSON.stringify({name,description:"Leet2Git synchronization destination.",private:requestedPrivate,auto_init:true}),
+            cache:"no-store",
+            signal:AbortSignal.timeout(20000),
+            redirect:"error",
+            includeHeaders:true,
+            classifyError:classifyCreationError
+        });
+    }catch(error){
+        //a lost or failed response can leave a real repository on GitHub
+        if(error.status===undefined || error.status===408 || error.status>=500){
+            error.outcomeUnknown=true;
+        }
+        throw error;
+    }
+
+    const {id,owner,name:createdName,default_branch:defaultBranch,private:isPrivate,visibility:createdVisibility}=result.data??{};
+    if(result.status!==201 || !Number.isSafeInteger(id) || id<=0 || !Number.isSafeInteger(owner?.id) || owner.id<=0 ||
+        typeof owner.login!=="string" || !owner.login || /[^a-z0-9_-]/i.test(owner.login) ||
+        !isRepositoryName(createdName) || createdName.toLowerCase()!==name.toLowerCase() ||
+        typeof defaultBranch!=="string" || !defaultBranch.trim() || isPrivate!==requestedPrivate ||
+        (createdVisibility!==undefined && createdVisibility!==visibility)){
+        const error=new Error("GitHub returned an invalid repository creation response.");
+        error.outcomeUnknown=true;
+        throw error;
+    }
+    return {id,owner:owner.login,ownerId:owner.id,name:createdName,defaultBranch,visibility};
+}
+
 async function* repositoryPages(path,key,options){
     let page=`${path}?per_page=100`;
     const requested=new Set();
