@@ -21,6 +21,14 @@ Synchronize each problem and language independently. Retain the newest accepted 
 
 Manage problem files through versioned `.leet2git.json` metadata and verify their content hashes before updating. Preserve unmanaged files and the previous development sample as existing repository content. Each update uses one commit for all changed managed files.
 
+## Personal learning notes
+
+Personal learning notes are off by default. In the unpacked development popup, enable them for the test repository to open the selected sample problem's `NOTES.md` in GitHub's file editor. The browser remembers the preference for each GitHub account and repository across restarts. Turning off the feature hides the shortcut and leaves saved notes in GitHub. Synchronization preserves the file and keeps the existing README and metadata formats. [Chrome walkthrough](AUTHENTICATION.md#test-personal-learning-notes-in-chrome)
+
+### Suggested copy for future onboarding and promotional pages
+
+> Turn on personal learning notes to keep a Markdown file alongside each problem in your GitHub repository. Open it from Leet2Git and use GitHub's editor to record what worked or what to try next. You can turn off the shortcut at any time and keep every note you've saved.
+
 ## Repository README index
 
 Offer automatic indexing as a per-account, per-repository opt-in. Use verified problem metadata to group solutions by difficulty and order them by numeric problem ID. Count development samples separately. Publish a changed index with the submission files in the same commit and preserve personal README content. See the [manual verification and recovery instructions](AUTHENTICATION.md#test-readme-indexing-in-chrome).

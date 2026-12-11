@@ -4,7 +4,7 @@ Leet2Git is a free, open-source, ad-free browser extension project for syncing L
 
 ## Development status
 
-The Manifest V3 extension supports a development-only GitHub connection through a local Node.js backend. Automated LeetCode integration is pending clarification of what the platform permits.
+The Manifest V3 extension supports a development-only GitHub connection through a local Node.js backend. In the development popup, users can opt in to learning notes and open the selected sample problem's `NOTES.md` in GitHub's editor. Notes belong to the repository user and remain outside synchronization. Automated LeetCode integration is pending clarification of what the platform permits.
 
 See the [local GitHub authentication setup](docs/AUTHENTICATION.md) for startup and Chrome testing instructions.
 
@@ -18,7 +18,7 @@ See the [development roadmap](docs/ROADMAP.md) for future synchronization work.
 - Organize solutions into Easy, Medium, and Hard directories, with problems sorted by their numerical IDs.
 - Automatically generate English READMEs that list programming languages and link to solutions on GitHub and the original problems on LeetCode.
 - Link to personal LeetCode submissions where permitted and technically available.
-- Keep personal learning notes and track local submission statistics.
+- Track local submission statistics.
 
 Topic-based organization is reserved for future versions. Optional AI features may be introduced through community contributions.
 

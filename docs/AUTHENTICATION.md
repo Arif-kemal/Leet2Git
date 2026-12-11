@@ -72,6 +72,16 @@ Selections are saved by GitHub account ID. Future operations that use a saved se
 
 Check that the original `Easy/0001-two-sum/` sample, root README, and any learning notes are intact. If a response is uncertain, the queue verifies the prior update before any new write to that repository.
 
+## Test personal learning notes in Chrome
+
+1. Reload the unpacked extension, connect GitHub, and select `Arif-kemal/Leet2Git-Creation-Test` as above. Sign into GitHub in Chrome as the same account. Learning notes start disabled. In **Development only**, confirm that **Open problem notes on GitHub** is hidden, then click **Enable learning notes**.
+2. Choose **1. Python · Wrong Answer** and click **Open problem notes on GitHub**. If Palindrome Number has no note yet, check the branch and the prefilled `Easy/0009-palindrome-number/NOTES.md` path in the creation form. Cancel once and verify the branch history is unchanged, then reopen the editor and commit a short Markdown note on GitHub. You can create the note before the first solution sync. [GitHub file creation](https://docs.github.com/en/repositories/working-with-files/managing-files/creating-new-files)
+3. Reopen the popup and use the same button on **6. JavaScript · Accepted**. Confirm that GitHub opens the existing Palindrome Number note and edit it. Select **10. Add Two Numbers** and check that the button opens `Medium/0002-add-two-numbers/NOTES.md` instead.
+4. Enable README indexing if desired. Sync available Palindrome Number samples, including **3. Python · Accepted**, **5. Python · Newer Accepted**, **6. JavaScript · Accepted**, and **7. Python · Duplicate of sample 5**. Check that the note retains your edits and that the sync commits and `.leet2git.json` omit `NOTES.md`. Sample 7 leaves the branch history unchanged when sample 5 is already synchronized. Select another repository and confirm that the development notes action is hidden.
+5. Restart Chrome and reconnect the same GitHub account with the test repository selected. Confirm that the notes action is visible. Click **Disable learning notes** and verify that the action disappears while the saved file and branch history on GitHub stay intact. Restart and reconnect again to verify that it stays hidden.
+
+Leet2Git saves the preference in this browser by GitHub account and repository. Leet2Git checks the selected repository's default branch and looks up the note in its Git tree to choose the create or edit screen. GitHub uses the account signed into the browser and applies its repository permissions and branch rules when you commit. Anyone with access to the repository can read committed notes. [GitHub file editing](https://docs.github.com/en/repositories/working-with-files/managing-files/editing-files)
+
 ## Test README indexing in Chrome
 
 1. Start the backend using the command above, reload the unpacked extension in `chrome://extensions`, and connect GitHub. In the popup, refresh repositories and select `Arif-kemal/Leet2Git-Creation-Test`.

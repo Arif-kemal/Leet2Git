@@ -53,6 +53,16 @@ export function saveReadmeIndexSetting(accountId,repositoryId,setting){
     return setting?chrome.storage.local.set({[key]:setting}):chrome.storage.local.remove(key);
 }
 
+export async function readLearningNotesEnabled(accountId,repositoryId){
+    const key=`githubLearningNotesEnabled:${accountId}:${repositoryId}`;
+    return (await chrome.storage.local.get(key))[key]===true;
+}
+
+export function saveLearningNotesEnabled(accountId,repositoryId,enabled){
+    const key=`githubLearningNotesEnabled:${accountId}:${repositoryId}`;
+    return enabled?chrome.storage.local.set({[key]:true}):chrome.storage.local.remove(key);
+}
+
 export async function readPendingReferenceUpdate(repositoryId){
     const key=`githubSampleReferenceUpdate:${repositoryId}`;
     const stored=await chrome.storage.local.get(key);

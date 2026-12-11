@@ -15,6 +15,7 @@ const folder="Easy/0009-palindrome-number";
 const solutionPath=`${folder}/solution.py`;
 const readmePath=`${folder}/README.md`;
 const metadataPath=`${folder}/.leet2git.json`;
+const notesPath=`${folder}/NOTES.md`;
 const initial=getSampleSubmission("accepted");
 const afterFailure=getSampleSubmission("time-limit");
 
@@ -55,7 +56,7 @@ function snapshot(contents,modes){
     return {root,trees,blobs};
 }
 
-function mockRepository(context,{files={},modes={},moveBranch=false,loseResponse=false,readmeRateLimit=false}={}){
+function mockRepository(context,{files={},modes={},concurrentNotes,loseResponse=false,readmeRateLimit=false}={}){
     const contents=new Map(Object.entries(files));
     let current=snapshot(contents,modes);
     let head=sha("initial commit");
@@ -112,7 +113,13 @@ function mockRepository(context,{files={},modes={},moveBranch=false,loseResponse
             return Response.json({sha:candidate,tree:{sha:tree},parents:[{sha:head}]},{status:201});
         }
         if(route==="GET /branches/trunk"){
-            return Response.json({name:"trunk",protected:false,commit:{sha:moveBranch?sha("newer remote commit"):head}});
+            if(concurrentNotes!==undefined){
+                contents.set(notesPath,concurrentNotes);
+                current=snapshot(contents,modes);
+                head=sha("user notes commit");
+                concurrentNotes=undefined;
+            }
+            return Response.json({name:"trunk",protected:false,commit:{sha:head}});
         }
         assert.equal(route,"PATCH /git/refs/heads/trunk");
         assert.deepEqual(await request.json(),{sha:candidate,force:false});
@@ -167,8 +174,9 @@ test("initializes after explicit approval, preserves root bytes, and indexes onl
     const seed=await filesFor(fixture(2,"sample-two","Easy"),fixture(100,"sample-hundred","Easy"),
         fixture(10,"sample-ten","Easy"),fixture(14,"sample-medium","Medium"),fixture(22,"sample-hard","Hard"));
     const legacy=Object.fromEntries(generateSubmissionFiles(legacySample).map(({path,content})=>[path,content]));
-    const {contents,commits,trees}=mockRepository(context,{files:{...seed,...legacy,[rootPath]:userReadme,
-        "Research/notes/README.md":"Unrelated",[`${folder}/NOTES.md`]:"Personal notes"}});
+    const otherNotes="Easy/0002-sample-two/NOTES.md";
+    const {contents,commits,trees,blobs}=mockRepository(context,{files:{...seed,...legacy,[rootPath]:userReadme,
+        "Research/notes/README.md":"Unrelated",[notesPath]:"Personal notes",[otherNotes]:"Other personal notes"}});
     const result=await sync(initial,{allowInitialize:true});
     assert.equal(result.indexUpdated,true);
     const updated=contents.get(rootPath);
@@ -180,7 +188,9 @@ test("initializes after explicit approval, preserves root bytes, and indexes onl
     assert.equal(trees.filter((path)=>path==="Easy").length,1);
     assert.equal(trees.filter((path)=>path===folder).length,1);
     assert.ok(trees.every((path)=>!path.startsWith("Research")));
-    assert.equal(contents.get(`${folder}/NOTES.md`),"Personal notes");
+    assert.equal(contents.get(notesPath),"Personal notes");
+    assert.equal(contents.get(otherNotes),"Other personal notes");
+    assert.ok(!blobs.includes(notesPath) && !blobs.includes(otherNotes));
     assert.deepEqual(commits,[[solutionPath,readmePath,metadataPath,rootPath]]);
 });
 
@@ -291,12 +301,18 @@ test("preserves rate-limit timing and stops before writes if an index read is ra
     assert.ok(routes.every((route)=>route.startsWith("GET ")));
 });
 
-test("a branch change prevents publication of both the solution and index",async(context)=>{
-    const {contents,commits,routes}=mockRepository(context,{moveBranch:true});
+test("retries solution and index publication against a branch with newer user notes",async(context)=>{
+    const notes="\ufeff# Learning notes\r\n\r\n- Check the empty case.  \r\n";
+    const {contents,commits,routes}=mockRepository(context,{files:{[notesPath]:"Older notes\n"},concurrentNotes:notes});
     await assert.rejects(sync(initial,{allowInitialize:true}),{code:"branchChanged"});
     assert.equal(commits.length,0);
     assert.ok(!contents.has(rootPath));
     assert.ok(!routes.some((route)=>route.startsWith("PATCH ")));
+    assert.equal(contents.get(notesPath),notes);
+    assert.equal((await sync(initial,{allowInitialize:true})).indexUpdated,true);
+    assert.deepEqual(await sync(initial,{allowInitialize:true}),{state:"unchanged"});
+    assert.deepEqual(commits,[[solutionPath,readmePath,metadataPath,rootPath]]);
+    assert.equal(contents.get(notesPath),notes);
 });
 
 test("an ambiguous indexed commit is verified without repeating its write",async(context)=>{

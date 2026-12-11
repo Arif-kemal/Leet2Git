@@ -1,8 +1,8 @@
 import {classifyRateLimit,githubRequest} from "./api.js";
 import {getManagedFiles,hashManagedContent,managedSubmissionPaths,parseManagedMetadata,planManagedSubmission} from "./managed-submission-files.js";
 import {indexEntryFromMetadata,IndexConflictError,inspectReadmeIndex,updateReadmeIndex} from "./readme-index.js";
-import {generateSubmissionFiles,isSafeSubmissionPath} from "./submission-files.js";
-import {normalizeSubmission} from "./submission.js";
+import {generateSubmissionFiles,isSafeSubmissionPath,submissionFolder} from "./submission-files.js";
+import {normalizeProblem,normalizeSubmission} from "./submission.js";
 
 export class GitHubSyncError extends Error{
     constructor(code,message){
@@ -186,6 +186,25 @@ async function getProblemTree(readTree,rootSha,directories){
         tree=await readTree(objectId(entry.sha,rootSha.length));
     }
     return tree;
+}
+
+export async function getProblemNotesUrl({accessToken,repository,problem,objectCache}){
+    const folder=submissionFolder(normalizeProblem(problem));
+    const name="NOTES.md";
+    const path=`${folder}/${name}`;
+    const branch=repository.defaultBranch;
+    const request=repositoryRequest(accessToken,repository);
+    const head=await getReferenceSha(request,branch);
+    const root=await getCommitTree(request,head,objectCache);
+    const tree=await getProblemTree((sha)=>getTree(request,sha,objectCache),root,folder.split("/"));
+    const entry=findEntry(tree,name);
+    if(entry && (entry.type!=="blob" || !["100644","100755"].includes(entry.mode))){
+        throw fileConflict();
+    }
+    const base=`https://github.com/${repository.owner}/${repository.name}`;
+    const branchPath=encodeURIComponent(branch);
+    //prefill the full path so notes can come before the first solution
+    return entry?`${base}/edit/${branchPath}/${path}`:`${base}/new/${branchPath}?${new URLSearchParams({filename:path})}`;
 }
 
 async function inspectFiles(readTree,rootSha,files){

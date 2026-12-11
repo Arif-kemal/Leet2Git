@@ -28,6 +28,9 @@ const sampleSubmissionSelect=document.getElementById("github-sample-submission")
 const sampleSyncStatus=document.getElementById("github-sample-status");
 const sampleSyncButton=document.getElementById("github-sync-sample");
 const sampleCommitLink=document.getElementById("github-sample-commit");
+const learningNotesButton=document.getElementById("github-toggle-learning-notes");
+const sampleNotesButton=document.getElementById("github-open-sample-notes");
+const sampleNotesStatus=document.getElementById("github-sample-notes-status");
 const queueSection=document.getElementById("github-sync-queue");
 const queueStatus=document.getElementById("github-queue-status");
 const queueControls=document.getElementById("github-queue-controls");
@@ -53,6 +56,7 @@ let readmeIndexEnabled=false;
 let savingReadmeIndex=false;
 let sampleRepository;
 let synchronizingSample=false;
+let sampleNotesBusy=false;
 let runningQueueAction=false;
 let savingSyncPause=false;
 let queueCanControl=false;
@@ -73,6 +77,8 @@ function resetRepositoryOptions(){
     readmeIndexSection.hidden=true;
     readmeIndexStatus.textContent="";
     sampleSyncSection.hidden=true;
+    showLearningNotesSetting(false);
+    sampleNotesStatus.textContent="";
     selectedRepositoryNotice.hidden=true;
     repositoryAccessHint.hidden=true;
     repositoryPicker.hidden=true;
@@ -87,7 +93,7 @@ function updateSelectRepositoryButton(){
 }
 
 function updateRepositoryControls(busy){
-    busy ||= synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause;
+    busy ||= synchronizingSample || sampleNotesBusy || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositorySelect.disabled=busy || repositoryPicker.hidden;
     updateSelectRepositoryButton();
     refreshRepositoriesButton.disabled=busy;
@@ -95,7 +101,9 @@ function updateRepositoryControls(busy){
     readmeIndexButton.disabled=busy || !activeRepositoryId;
     sampleSubmissionSelect.disabled=busy || !sampleRepository;
     sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
-    disconnectButton.disabled=creatingRepository || synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause;
+    learningNotesButton.disabled=sampleSubmissionSelect.disabled;
+    sampleNotesButton.disabled=sampleNotesButton.hidden || sampleSyncButton.disabled;
+    disconnectButton.disabled=creatingRepository || synchronizingSample || sampleNotesBusy || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
     updateQueueControls();
@@ -371,7 +379,61 @@ async function syncSample(){
     }
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions}){
+function showLearningNotesSetting(enabled){
+    learningNotesButton.textContent=enabled?"Disable learning notes":"Enable learning notes";
+    sampleNotesButton.hidden=!enabled;
+}
+
+async function toggleLearningNotes(){
+    if(learningNotesButton.disabled){
+        return;
+    }
+    const request=latestRepositoryRequest;
+    sampleNotesBusy=true;
+    updateRepositoryControls(true);
+    sampleNotesStatus.textContent="Saving learning notes setting…";
+    let result;
+    try{
+        result=await chrome.runtime.sendMessage({type:"github.setLearningNotes",accountId:repositoryAccountId,
+            repositoryId:sampleRepository.id,enabled:sampleNotesButton.hidden});
+    }catch{
+        //refreshing the repository can recover a lost settings response
+    }
+    sampleNotesBusy=false;
+    if(request===latestRepositoryRequest){
+        if(typeof result?.learningNotesEnabled==="boolean"){
+            showLearningNotesSetting(result.learningNotesEnabled);
+            sampleNotesStatus.textContent="";
+        }else{
+            sampleNotesStatus.textContent=result?.message??"Leet2Git could not confirm the setting. Refresh repositories and try again.";
+        }
+    }
+    updateRepositoryControls(loadingRepositories);
+}
+
+async function openSampleNotes(){
+    if(sampleNotesButton.disabled){
+        return;
+    }
+    const request=latestRepositoryRequest;
+    sampleNotesBusy=true;
+    updateRepositoryControls(true);
+    sampleNotesStatus.textContent="Opening problem notes…";
+    let result;
+    try{
+        result=await chrome.runtime.sendMessage({type:"github.openSampleNotes",accountId:repositoryAccountId,
+            repositoryId:sampleRepository.id,defaultBranch:sampleRepository.defaultBranch,sampleKey:sampleSubmissionSelect.value});
+    }catch{
+        //the popup may lose the response when Chrome opens GitHub
+    }
+    sampleNotesBusy=false;
+    if(request===latestRepositoryRequest){
+        sampleNotesStatus.textContent=result?.status==="opened"?"":result?.message??"Leet2Git could not open problem notes. Try again.";
+    }
+    updateRepositoryControls(loadingRepositories);
+}
+
+function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
@@ -393,6 +455,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
             sampleSubmissionSelect.append(option);
         }
         showSampleResult("Ready to sync");
+        showLearningNotesSetting(learningNotesEnabled===true);
         sampleSyncSection.hidden=false;
     }
     if(repositories.length===0){
@@ -551,8 +614,13 @@ readmeIndexButton.addEventListener("click",toggleReadmeIndex);
 pauseSyncButton.addEventListener("click",toggleSyncPause);
 syncNowButton.addEventListener("click",()=>runQueueAction({type:"github.syncNow",accountId:repositoryAccountId,
     repositoryId:activeRepositoryId},syncNowButton,"Synchronizing…"));
-sampleSubmissionSelect.addEventListener("change",()=>showSampleResult("Ready to sync"));
+sampleSubmissionSelect.addEventListener("change",()=>{
+    showSampleResult("Ready to sync");
+    sampleNotesStatus.textContent="";
+});
 sampleSyncButton.addEventListener("click",syncSample);
+learningNotesButton.addEventListener("click",toggleLearningNotes);
+sampleNotesButton.addEventListener("click",openSampleNotes);
 createRepositoryForm.addEventListener("submit",(event)=>{
     event.preventDefault();
     if(!createRepositoryButton.disabled){

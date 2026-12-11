@@ -3,11 +3,12 @@ import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../git
 import {createGitObjectCache} from "../github/git-object-cache.js";
 import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
+import {getProblemNotesUrl} from "../github/synchronization.js";
 import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
-    clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,
-    restrictSessionStorage,saveGitHubSession,saveReadmeIndexSetting,saveSelectedRepository
+    clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readLearningNotesEnabled,readReadmeIndexSetting,readSelectedRepository,
+    restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository
 } from "../storage/storage.js";
 import {enqueueSync,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";
 
@@ -273,6 +274,7 @@ async function updateRepositories(operation){
     }
     if(isSampleRepository(selected) && await sampleSyncEnabled()){
         result.sampleSyncOptions=sampleOptions;
+        result.learningNotesEnabled=await readLearningNotesEnabled(accountId,selected.id);
     }
     return creation?{...result,created:operation.created}:result;
 }
@@ -297,6 +299,27 @@ async function setReadmeIndex({accountId,repositoryId,enabled}){
         await saveReadmeIndexSetting(accountId,repositoryId,setting);
     }
     return {readmeIndexEnabled:enabled};
+}
+
+async function setLearningNotes({accountId,repositoryId,enabled}){
+    if(!await sampleSyncEnabled()){
+        return {message:"Sample notes are available in unpacked development installations only."};
+    }
+    await prepareSessionStorage();
+    const session=await readValidSession();
+    if(!session || session.user.id!==accountId){
+        return {message:"Check your GitHub connection and reopen the popup before changing learning notes."};
+    }
+    await prepareRepositoryStorage();
+    const selected=await readSelectedRepository(accountId);
+    if(selected?.id!==repositoryId || !isSampleRepository(selected)){
+        return {message:"Select the development test repository before changing learning notes."};
+    }
+    if(!await isCurrentSession(session)){
+        return {message:accountChanged};
+    }
+    await saveLearningNotesEnabled(accountId,repositoryId,enabled);
+    return {learningNotesEnabled:enabled};
 }
 
 function isSampleRepository(repository){
@@ -360,6 +383,47 @@ async function enqueueSample({accountId,repositoryId,submission}){
     return processor.wake(entry.id);
 }
 
+async function openSampleNotes({accountId,repositoryId,defaultBranch,submission}){
+    if(!await sampleSyncEnabled()){
+        return {status:"failed",message:"Sample notes are available in unpacked development installations only."};
+    }
+    await prepareSessionStorage();
+    const session=await readValidSession();
+    if(!session || session.user.id!==accountId){
+        throw new GitHubAuthError("Check your GitHub connection and reopen the popup before opening notes.");
+    }
+    await prepareRepositoryStorage();
+    const selected=await readSelectedRepository(accountId);
+    const selectionChanged="Select the development test repository and refresh repositories before opening notes.";
+    if(!isSampleRepository(selected) || selected.id!==repositoryId || selected.defaultBranch!==defaultBranch){
+        return {status:"failed",message:selectionChanged};
+    }
+    if(!await readLearningNotesEnabled(accountId,repositoryId)){
+        return {status:"failed",message:"Enable learning notes before opening problem notes."};
+    }
+    const user=await getGitHubUser(session.accessToken);
+    if(user.id!==accountId){
+        throw new GitHubAuthError(accountChanged);
+    }
+    const repositories=await listWritableRepositories(session.accessToken);
+    const repository=repositories.find(({id})=>id===repositoryId);
+    const matchesSelection=(repository)=>sameQueueDestination({accountId,repository:selected},{accountId,repository}) &&
+        repository.defaultBranch===defaultBranch;
+    if(!matchesSelection(repository)){
+        return {status:"failed",message:"GitHub could not verify access to the selected repository and branch. Refresh repositories and try again."};
+    }
+    const url=await getProblemNotesUrl({accessToken:session.accessToken,repository,problem:submission,
+        objectCache:objectCache.scope(accountId,repositoryId)});
+    if(!matchesSelection(await readSelectedRepository(accountId))){
+        return {status:"failed",message:selectionChanged};
+    }
+    if(!await isCurrentSession(session)){
+        throw new GitHubAuthError(accountChanged);
+    }
+    await chrome.tabs.create({url});
+    return {status:"opened"};
+}
+
 async function executeSyncEntry({entry,pending}){
     const scope=await readQueueScope();
     if(scope.accountId!==entry.accountId){
@@ -407,14 +471,18 @@ function runAction(action,input){
     const settlingIndex=action==="github.settleSyncIndex";
     const queueAction=queueAttempt || settlingIndex;
     const settingIndex=action==="github.setReadmeIndex";
-    const repositoryAction=queueAction || settingIndex || repositoryActions.includes(action);
+    const settingNotes=action==="github.setLearningNotes";
+    const openingNotes=action==="github.openSampleNotes";
+    const notesAction=settingNotes || openingNotes;
+    const repositoryAction=queueAction || settingIndex || notesAction || repositoryActions.includes(action);
     if(currentAction){
         if(action==="github.status" && currentAction.name==="github.connect"){
             return Promise.resolve({state:"connecting"});
         }
         const sameSelection=selection?.repositoryId===currentAction.selection?.repositoryId &&
             selection?.accountId===currentAction.selection?.accountId;
-        if((!settingIndex && action===currentAction.name && sameSelection) || (action==="github.status" && !currentAction.repositoryAction) ||
+        if((!settingIndex && !notesAction && action===currentAction.name && sameSelection) ||
+            (action==="github.status" && !currentAction.repositoryAction) ||
             (action==="github.repositories" && currentAction.name==="github.refreshRepositories")){
             return currentAction.result;
         }
@@ -427,7 +495,7 @@ function runAction(action,input){
 
     const operation={name:action,selection,creation,repositoryAction};
     const work=queueAttempt?executeSyncEntry(input):settlingIndex?settleIndexState(input.repositoryId,input.pending).then(()=>({})):
-        settingIndex?setReadmeIndex(input):
+        settingIndex?setReadmeIndex(input):settingNotes?setLearningNotes(input):openingNotes?openSampleNotes(input):
         repositoryAction?updateRepositories(operation):updateConnection(action);
     operation.result=work.catch((error)=>{
         if(queueAction){
@@ -435,6 +503,15 @@ function runAction(action,input){
         }
         if(settingIndex){
             return {message:error instanceof GitHubAuthError?error.message:"Leet2Git could not save the README indexing setting. Try again."};
+        }
+        if(settingNotes){
+            return {message:error instanceof GitHubAuthError?error.message:"Leet2Git could not save the learning notes setting. Try again."};
+        }
+        if(openingNotes){
+            const message=error instanceof GitHubAuthError?error.message:
+                error.code==="fileConflict"?"The notes path conflicts with an existing file or folder. Check the problem directory on GitHub.":
+                "Leet2Git could not open problem notes. Check your GitHub connection and repository, then try again.";
+            return {status:"failed",message};
         }
         if(repositoryAction && !(error instanceof GitHubAuthError)){
             if(operation.created){
@@ -536,7 +613,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             .then(sendResponse);
         return true;
     }
-    if(action==="github.setReadmeIndex"){
+    if(action==="github.setReadmeIndex" || action==="github.setLearningNotes"){
         const {accountId,repositoryId,enabled}=message;
         if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
             typeof enabled!=="boolean"){
@@ -545,15 +622,21 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         runAction(action,{accountId,repositoryId,enabled}).then(sendResponse);
         return true;
     }
-    if(action==="github.syncSample"){
-        const {accountId,repositoryId,sampleKey}=message;
-        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0){
+    if(action==="github.syncSample" || action==="github.openSampleNotes"){
+        const {accountId,repositoryId,sampleKey,defaultBranch}=message;
+        const openingNotes=action==="github.openSampleNotes";
+        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
+            (openingNotes && (typeof defaultBranch!=="string" || !defaultBranch))){
             return;
         }
         const submission=getSampleSubmission(sampleKey);
         if(!submission){
             sendResponse({status:"failed",message:"Choose an available development sample submission."});
             return;
+        }
+        if(openingNotes){
+            runAction(action,{accountId,repositoryId,defaultBranch,submission}).then(sendResponse);
+            return true;
         }
         enqueueSample({accountId,repositoryId,submission}).catch((error)=>({status:"failed",
             message:error instanceof SyncQueueError || error instanceof GitHubAuthError?error.message:

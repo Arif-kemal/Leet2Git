@@ -6,7 +6,7 @@ import {sampleSubmission as legacySample} from "../dev/sample-submission.js";
 import {createGitObjectCache} from "../src/github/git-object-cache.js";
 import {planManagedSubmission} from "../src/github/managed-submission-files.js";
 import {generateSubmissionFiles} from "../src/github/submission-files.js";
-import {synchronizeManagedSubmission} from "../src/github/synchronization.js";
+import {getProblemNotesUrl,synchronizeManagedSubmission} from "../src/github/synchronization.js";
 
 const repository={id:42,owner:"test-user",name:"test-repo",defaultBranch:"trunk"};
 const folder="Easy/0009-palindrome-number";
@@ -217,6 +217,7 @@ test("publishes six commits for the eight development samples and preserves unmo
     const results=[];
     for(const key of ["wrong-answer","runtime-error","accepted","time-limit","newer-accepted","javascript","duplicate","delayed"]){
         results.push((await sync(getSampleSubmission(key))).state);
+        assert.equal(contents.get(notes),"Study notes\n");
     }
     assert.deepEqual(results,["synced","synced","synced","synced","synced","synced","unchanged","unchanged"]);
     assert.deepEqual(commits,[
@@ -224,15 +225,60 @@ test("publishes six commits for the eight development samples and preserves unmo
         [readme,metadata],[solution,readme,metadata],[javascript,readme,metadata]
     ]);
     assert.equal(requests.filter((route)=>route==="POST /git/commits").length,6);
-    const {languages}=JSON.parse(contents.get(metadata));
+    const {languages,files}=JSON.parse(contents.get(metadata));
+    assert.deepEqual(Object.keys(files),["README.md","solution.js","solution.py"]);
     assert.equal(languages.Python.retained.submissionId,getSampleSubmission("newer-accepted").submissionId);
     assert.equal(languages.Python.latest.status,"Accepted");
     assert.equal(languages.Python.latestUnsuccessful.status,"Time Limit Exceeded");
     assert.equal(languages.JavaScript.retained.status,"Accepted");
     assert.equal(contents.get(solution),getSampleSubmission("newer-accepted").code);
     assert.equal(contents.get(javascript),getSampleSubmission("javascript").code);
-    assert.equal(contents.get(notes),"Study notes\n");
+    assert.ok(!requests.includes(`GET /git/blobs/${gitBlobId(contents.get(notes))}`));
     assert.equal(contents.get("README.md"),"Root README\n");
+});
+
+test("rejects unsafe problem, repository, and branch values before looking up notes",async(context)=>{
+    const fetch=context.mock.method(globalThis,"fetch",()=>{throw new Error("Unexpected GitHub request.");});
+    const problem=getSampleSubmission("accepted");
+    const options={accessToken:"ghu_test-token",problem,repository};
+    const longSlug="a".repeat(251);
+    for(const invalid of [
+        {problem:{...problem,problemSlug:"../palindrome-number"}},
+        {problem:{...problem,problemSlug:"%2fpalindrome-number"}},
+        {problem:{...problem,difficulty:"Easy/.."}},
+        {problem:{...problem,problemId:0}},
+        {problem:{...problem,problemSlug:longSlug,problemUrl:`https://leetcode.com/problems/${longSlug}/`}},
+        {repository:{...repository,owner:"test-user@elsewhere"}},
+        {repository:{...repository,name:".."}},
+        {repository:{...repository,defaultBranch:"study/../main"}}
+    ]){
+        await assert.rejects(getProblemNotesUrl({...options,...invalid}),/valid|unsafe/);
+    }
+    assert.equal(fetch.mock.callCount(),0);
+});
+
+test("uses the exact branch and rejects case aliases at the notes path",async(context)=>{
+    const branch="study/notes#1";
+    const head="1".padStart(40,"0");
+    const {contents,requests,commits}=mockRepository(context,{overrides:{
+        "GET /git/ref/heads/study/notes%231":()=>Response.json({ref:`refs/heads/${branch}`,object:{type:"commit",sha:head}})
+    }});
+    const options={accessToken:"ghu_test-token",problem:getSampleSubmission("accepted"),repository:{...repository,defaultBranch:branch}};
+    assert.equal(await getProblemNotesUrl(options),`https://github.com/test-user/test-repo/edit/study%2Fnotes%231/${notes}`);
+    const alias=`${folder}/notes.md`;
+    contents.set(alias,"User's notes\n");
+    await assert.rejects(getProblemNotesUrl(options),{code:"fileConflict"});
+    contents.delete(notes);
+    await assert.rejects(getProblemNotesUrl(options),{code:"fileConflict"});
+    assert.deepEqual(commits,[]);
+    assertReadOnly(requests);
+});
+
+test("does not open a notes symlink in GitHub",async(context)=>{
+    const {requests}=mockRepository(context,{modes:{[notes]:"120000"}});
+    await assert.rejects(getProblemNotesUrl({accessToken:"ghu_test-token",repository,problem:getSampleSubmission("accepted")}),
+        {code:"fileConflict"});
+    assertReadOnly(requests);
 });
 
 test("updates only metadata for a new accepted submission with identical code and displayed outcome",async(context)=>{

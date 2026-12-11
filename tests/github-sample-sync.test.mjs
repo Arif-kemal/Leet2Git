@@ -13,6 +13,7 @@ const otherRepository={...repository,id:102,name:"Ordinary-Repository"};
 const installation={id:77,permissions:{contents:"write"},suspended_at:null};
 const selectionKey=`githubRepository:${user.id}`;
 const indexKey=`githubReadmeIndex:${user.id}:${repository.id}`;
+const learningNotesKey=`githubLearningNotesEnabled:${user.id}:${repository.id}`;
 const pendingKey=`githubSampleReferenceUpdate:${repository.id}`;
 const queueKey="githubSyncQueue";
 const alarmName="leet2git.syncQueue";
@@ -40,6 +41,14 @@ function selection({id,owner,name,default_branch:defaultBranch}){
 
 function syncMessage(repositoryId=repository.id,sampleKey="wrong-answer"){
     return {type:"github.syncSample",accountId:user.id,repositoryId,sampleKey};
+}
+
+function notesMessage(sampleKey="wrong-answer"){
+    return {...syncMessage(repository.id,sampleKey),type:"github.openSampleNotes",defaultBranch:branch};
+}
+
+function learningNotesMessage(enabled,repositoryId=repository.id,accountId=user.id){
+    return {type:"github.setLearningNotes",accountId,repositoryId,enabled};
 }
 
 function indexMessage(enabled,repositoryId=repository.id,accountId=user.id){
@@ -75,6 +84,7 @@ async function mockWorker(context){
     const alarms=new Map();
     const events={};
     const notifications=[];
+    const tabs=[];
     function event(name){
         return {addListener:(callback)=>{events[name]=callback;}};
     }
@@ -97,6 +107,7 @@ async function mockWorker(context){
     globalThis.chrome={
         storage:{session:storageArea(sessionData),local:storageArea(local)},
         management:{getSelf:async()=>options},
+        tabs:{create:async({url})=>{tabs.push(url);}},
         alarms:{
             async create(name,{when,delayInMinutes}){
                 alarms.set(name,{name,scheduledTime:when??clock.now+delayInMinutes*60000});
@@ -140,7 +151,7 @@ async function mockWorker(context){
         alarms.delete(name);
         await events.alarm(alarm);
     }
-    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications};
+    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs};
 }
 
 function mockGitHub(context,routes={}){
@@ -463,11 +474,152 @@ test("does not accept sample-sync requests from unauthorized extension senders",
         {...popupSender,url:`${popupSender.origin}/src/other.html`},{...popupSender,frameId:1}
     ]){
         assert.equal(await request(syncMessage(),sender),undefined);
+        assert.equal(await request(notesMessage(),sender),undefined);
+        assert.equal(await request(learningNotesMessage(true),sender),undefined);
         assert.equal(await request("github.queueStatus",sender),undefined);
         assert.equal(await request(retryMessage("123"),sender),undefined);
     }
     assert.equal(await request({...syncMessage(),repositoryId:"101"}),undefined);
     assert.deepEqual(calls,[]);
+});
+
+test("learning notes start disabled and keep the local preference across browser restarts",async(context)=>{
+    const calls=mockGitHub(context,authRoutes());
+    const {request,restart,local,sessionData,tabs}=await mockWorker(context);
+    const defaults=await request("github.repositories");
+    assert.equal(defaults.learningNotesEnabled,false);
+    assert.deepEqual(defaults.sampleSyncOptions,sampleOptions);
+    assert.equal(local[learningNotesKey],undefined);
+    const before=calls.length;
+    assertFailed(await request(notesMessage()),/enable learning notes/i);
+    assert.deepEqual(await request(learningNotesMessage(true)),{learningNotesEnabled:true});
+    assert.equal(calls.length,before);
+    assert.equal(local[learningNotesKey],true);
+
+    delete sessionData.githubSession;
+    await restart();
+    assert.equal((await request("github.repositories")).connection.state,"disconnected");
+    sessionData.githubSession=session();
+    assert.equal((await request("github.repositories")).learningNotesEnabled,true);
+    assert.deepEqual(await request(learningNotesMessage(false)),{learningNotesEnabled:false});
+    assert.equal(local[learningNotesKey],undefined);
+
+    delete sessionData.githubSession;
+    await restart();
+    sessionData.githubSession=session();
+    assert.equal((await request("github.repositories")).learningNotesEnabled,false);
+    assertFailed(await request(notesMessage()),/enable learning notes/i);
+    assert.deepEqual(tabs,[]);
+    assert.ok(calls.every((call)=>!call.includes("/git/")));
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("keeps the notes preference scoped to the active account and development repository",async(context)=>{
+    const {request,restart,local,sessionData,options}=await mockWorker(context);
+    const nextUser={id:88,login:"another-user"};
+    const calls=mockGitHub(context,{...authRoutes(),"GET /user":()=>Response.json(nextUser)});
+    assert.equal(await request(learningNotesMessage("true")),undefined);
+    assert.match((await request(learningNotesMessage(true,repository.id,nextUser.id))).message,/GitHub connection/i);
+    assert.match((await request(learningNotesMessage(true,otherRepository.id))).message,/development test repository/i);
+    options.installType="normal";
+    assert.match((await request(learningNotesMessage(true))).message,/unpacked/i);
+    options.installType="development";
+    assert.equal(local[learningNotesKey],undefined);
+    assert.deepEqual(await request(learningNotesMessage(true)),{learningNotesEnabled:true});
+    assert.deepEqual(calls,[]);
+
+    sessionData.githubSession={...session(),user:nextUser};
+    local[`githubRepository:${nextUser.id}`]={...selection(repository),accountId:nextUser.id};
+    await restart();
+    assert.equal((await request("github.repositories")).learningNotesEnabled,false);
+    assert.match((await request(learningNotesMessage(false))).message,/GitHub connection/i);
+    assert.equal(local[learningNotesKey],true);
+    assert.equal((await request(selectMessage(otherRepository.id,nextUser.id))).learningNotesEnabled,undefined);
+    assert.match((await request(learningNotesMessage(true,otherRepository.id,nextUser.id))).message,/development test repository/i);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("opens the GitHub editor for each selected problem with read-only requests",async(context)=>{
+    const difficultyTree="e".repeat(40);
+    const problemTree="f".repeat(40);
+    const tree=(sha,...tree)=>Response.json({sha,truncated:false,tree});
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getTree]:()=>tree(oldTree,{path:"Easy",type:"tree",mode:"040000",sha:difficultyTree}),
+        [`GET ${repoPath}/git/trees/${difficultyTree}`]:()=>tree(difficultyTree,
+            {path:"0009-palindrome-number",type:"tree",mode:"040000",sha:problemTree}),
+        [`GET ${repoPath}/git/trees/${problemTree}`]:()=>tree(problemTree,{path:"NOTES.md",type:"blob",mode:"100644",sha:newTree})
+    });
+    const {request,local,tabs}=await mockWorker(context);
+    const original=structuredClone(local);
+    assert.deepEqual(await request(learningNotesMessage(true)),{learningNotesEnabled:true});
+    assert.equal((await request({...notesMessage(),path:"../../README.md",url:"https://example.com"})).status,"opened");
+    assert.equal((await request(notesMessage("javascript"))).status,"opened");
+    assert.equal((await request(notesMessage("add-two-numbers"))).status,"opened");
+    const base=`https://github.com/${user.login}/${repository.name}`;
+    const edit=`${base}/edit/${branch}/Easy/0009-palindrome-number/NOTES.md`;
+    const before=calls.length;
+    assert.deepEqual(await request(learningNotesMessage(false)),{learningNotesEnabled:false});
+    assertFailed(await request(notesMessage()),/enable learning notes/i);
+    assert.equal(calls.length,before);
+    assert.deepEqual(tabs,[edit,edit,`${base}/new/${branch}?filename=Medium%2F0002-add-two-numbers%2FNOTES.md`]);
+    assert.deepEqual(writeCalls(calls),[]);
+    assert.deepEqual(local,original);
+});
+
+test("notes require a current development account, repository, and default branch",async(context)=>{
+    const {request,local,options,tabs}=await mockWorker(context);
+    let remoteUser=user;
+    let eligible=repository;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),
+        "GET /user":()=>Response.json(remoteUser),
+        [repositoriesPath]:()=>Response.json({repositories:[eligible,otherRepository]}),
+        [getRef]:()=>new Response(null,{status:404})
+    });
+    assertFailed(await request(notesMessage("../README.md")),/development sample/i);
+    assertFailed(await request({...notesMessage(),accountId:999}),/GitHub connection/i);
+    assertFailed(await request({...notesMessage(),defaultBranch:"stale"}),/refresh repositories/i);
+    local[selectionKey]=selection(otherRepository);
+    assertFailed(await request({...notesMessage(),repositoryId:otherRepository.id}),/development test repository/i);
+    local[selectionKey]=selection(repository);
+    options.installType="normal";
+    assertFailed(await request(notesMessage()),/unpacked/i);
+    options.installType="development";
+    assert.deepEqual(calls,[]);
+
+    assert.deepEqual(await request(learningNotesMessage(true)),{learningNotesEnabled:true});
+    remoteUser={...user,id:999};
+    assertFailed(await request(notesMessage()),/account changed/i);
+    remoteUser=user;
+    for(const changed of [{...repository,id:103},{...repository,default_branch:"stale"},{...repository,permissions:{push:false}}]){
+        eligible=changed;
+        assertFailed(await request(notesMessage()),/verify access/i);
+    }
+    assert.ok(calls.every((call)=>!call.includes("/git/")));
+    eligible=repository;
+    assertFailed(await request(notesMessage()),/could not open problem notes/i);
+    assert.deepEqual(tabs,[]);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("checks the saved selection and session again before opening notes",async(context)=>{
+    const {request,local,sessionData,tabs}=await mockWorker(context);
+    let changeDestination=()=>{local[selectionKey]=selection(otherRepository);};
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getTree]:()=>{
+            changeDestination();
+            return emptyTree();
+        }
+    });
+    assert.deepEqual(await request(learningNotesMessage(true)),{learningNotesEnabled:true});
+    assertFailed(await request(notesMessage()),/refresh repositories/i);
+    local[selectionKey]=selection(repository);
+    changeDestination=()=>{sessionData.githubSession={...session(),user:{...user,id:999}};};
+    assertFailed(await request(notesMessage()),/account changed/i);
+    assert.deepEqual(tabs,[]);
+    assert.deepEqual(writeCalls(calls),[]);
 });
 
 test("stores README approval only for the verified popup selection and scopes it by repository",async(context)=>{
