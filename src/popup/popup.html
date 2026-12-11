@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <title>Leet2Git</title>
     <link rel="stylesheet" href="popup.css">
-    <script src="popup.js" defer></script>
+    <script src="popup.js" type="module"></script>
   </head>
   <body>
     <main>
@@ -59,6 +59,16 @@
           <button id="github-toggle-learning-notes" type="button" disabled>Enable learning notes</button>
           <button id="github-open-sample-notes" type="button" hidden disabled>Open problem notes on GitHub</button>
           <p id="github-sample-notes-status" role="status"></p>
+          <button id="toggle-local-statistics" type="button" disabled>Enable local statistics</button>
+          <button id="open-local-statistics" type="button" aria-expanded="false" aria-controls="local-statistics" disabled>View local statistics</button>
+          <p id="statistics-setting-status" role="status"></p>
+          <section id="local-statistics" aria-labelledby="statistics-heading" hidden>
+            <h2 id="statistics-heading">Local statistics</h2>
+            <p>Development samples observed in this browser while collection was on.</p>
+            <p id="statistics-collection"></p>
+            <p id="statistics-status" role="status"></p>
+            <div id="statistics-results"></div>
+          </section>
         </section>
       </section>
       <section id="github-sync-queue" aria-labelledby="github-queue-heading" hidden>

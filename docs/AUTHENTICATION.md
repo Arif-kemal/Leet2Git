@@ -82,6 +82,17 @@ Check that the original `Easy/0001-two-sum/` sample, root README, and any learni
 
 Leet2Git saves the preference in this browser by GitHub account and repository. Leet2Git checks the selected repository's default branch and looks up the note in its Git tree to choose the create or edit screen. GitHub uses the account signed into the browser and applies its repository permissions and branch rules when you commit. Anyone with access to the repository can read committed notes. [GitHub file editing](https://docs.github.com/en/repositories/working-with-files/managing-files/editing-files)
 
+## Test personal statistics in Chrome
+
+1. Reload the unpacked extension, connect GitHub, and select `Arif-kemal/Leet2Git-Creation-Test`. In a fresh profile, confirm that **View local statistics** shows collection off and zero observations. Close the view and click **Enable local statistics**.
+2. Click **Pause synchronization**. Queue sample **3. Python · Accepted**, then **8. Python · Older delayed Wrong Answer**, **5. Python · Newer Accepted**, and **7. Python · Duplicate of sample 5**. Open the statistics view. It should show 1 unique problem attempted and solved, 3 submissions, 2 accepted, a 66.7% acceptance rate, and 1 problem first solved after an earlier unsuccessful attempt. The activity dates come from the sample timestamps. The counts are available while the synchronization queue is still paused.
+3. Click **Sync now** or **Resume synchronization**, then close and reopen the statistics view. Check that synchronization leaves the counts alone. Try samples **6. JavaScript · Accepted**, **10. Add Two Numbers**, and **11. Regular Expression Matching** to see more languages, difficulties, and outcomes.
+4. Click **Disable local statistics** and submit an unused sample. Reopen the view to verify that the earlier records remain and the totals stay the same. Restart Chrome and reconnect the same account to verify that both the setting and the counts persist.
+
+Statistics cover development samples observed in this browser while collection is enabled. They are separated by GitHub account and data source. A stable submission ID counts once per account and source, including when a submission is delayed, duplicated, or retried. A problem contributes to learning progress when its earliest accepted submission is strictly later than an observed unsuccessful attempt. Time buckets use the submission timestamp in UTC. The view lists up to seven days and four Monday-start weeks with recorded activity.
+
+The local buffer keeps up to 128 pending observations per browser profile, including observations waiting after a storage failure. The extension retries pending work on worker restart, a new observation, or an explicit view request. Disabling collection stops new observations while already staged observations can finish. Statistics retain up to 20,000 unique submissions per account and data source and 100,000 per profile, without automatic eviction. A full buffer or storage failure can leave submissions missing from statistics, and the popup reports the affected state. [Storage and measurements](PERFORMANCE.md#local-statistics-performance)
+
 ## Test README indexing in Chrome
 
 1. Start the backend using the command above, reload the unpacked extension in `chrome://extensions`, and connect GitHub. In the popup, refresh repositories and select `Arif-kemal/Leet2Git-Creation-Test`.

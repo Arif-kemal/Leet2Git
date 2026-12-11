@@ -109,3 +109,64 @@ select {
 summary {
   cursor: pointer;
 }
+
+#local-statistics {
+  margin-top: 0.75rem;
+}
+
+#local-statistics h2,
+#local-statistics h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+#statistics-results dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 0.5rem;
+}
+
+#statistics-results dd {
+  margin: 0;
+  text-align: right;
+}
+
+#statistics-results section,
+#statistics-results table {
+  margin-top: 0.75rem;
+}
+
+#statistics-results table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+#statistics-results th,
+#statistics-results td {
+  padding: 0.2rem;
+  border-bottom: 1px solid #cbd5e1;
+  text-align: right;
+}
+
+#statistics-results th:first-child,
+#statistics-results caption {
+  text-align: left;
+}
+
+#statistics-results caption {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+#statistics-results ul {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#statistics-results meter {
+  display: block;
+  width: 100%;
+  height: 0.375rem;
+}

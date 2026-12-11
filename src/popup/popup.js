@@ -1,3 +1,5 @@
+import {renderStatistics} from "./statistics-view.js";
+
 const githubStatus=document.getElementById("github-status");
 const githubError=document.getElementById("github-error");
 const connectButton=document.getElementById("github-connect");
@@ -31,6 +33,13 @@ const sampleCommitLink=document.getElementById("github-sample-commit");
 const learningNotesButton=document.getElementById("github-toggle-learning-notes");
 const sampleNotesButton=document.getElementById("github-open-sample-notes");
 const sampleNotesStatus=document.getElementById("github-sample-notes-status");
+const statisticsToggle=document.getElementById("toggle-local-statistics");
+const statisticsButton=document.getElementById("open-local-statistics");
+const statisticsSettingStatus=document.getElementById("statistics-setting-status");
+const statisticsSection=document.getElementById("local-statistics");
+const statisticsCollection=document.getElementById("statistics-collection");
+const statisticsStatus=document.getElementById("statistics-status");
+const statisticsResults=document.getElementById("statistics-results");
 const queueSection=document.getElementById("github-sync-queue");
 const queueStatus=document.getElementById("github-queue-status");
 const queueControls=document.getElementById("github-queue-controls");
@@ -57,6 +66,9 @@ let savingReadmeIndex=false;
 let sampleRepository;
 let synchronizingSample=false;
 let sampleNotesBusy=false;
+let statisticsEnabled=false;
+let savingStatistics=false;
+let latestStatisticsRequest=0;
 let runningQueueAction=false;
 let savingSyncPause=false;
 let queueCanControl=false;
@@ -79,6 +91,9 @@ function resetRepositoryOptions(){
     sampleSyncSection.hidden=true;
     showLearningNotesSetting(false);
     sampleNotesStatus.textContent="";
+    showStatisticsSetting(false);
+    closeStatistics();
+    statisticsSettingStatus.textContent="";
     selectedRepositoryNotice.hidden=true;
     repositoryAccessHint.hidden=true;
     repositoryPicker.hidden=true;
@@ -103,6 +118,8 @@ function updateRepositoryControls(busy){
     sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
     learningNotesButton.disabled=sampleSubmissionSelect.disabled;
     sampleNotesButton.disabled=sampleNotesButton.hidden || sampleSyncButton.disabled;
+    statisticsToggle.disabled=sampleSubmissionSelect.disabled || savingStatistics;
+    statisticsButton.disabled=sampleSubmissionSelect.disabled;
     disconnectButton.disabled=creatingRepository || synchronizingSample || sampleNotesBusy || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
@@ -372,6 +389,9 @@ async function syncSample(){
     }else{
         showSampleResult(result?.message??"Leet2Git could not confirm the request. Check the synchronization queue.");
     }
+    if(result?.statisticsWarning){
+        sampleSyncStatus.textContent+=` ${result.statisticsWarning}`;
+    }
     synchronizingSample=false;
     updateRepositoryControls(false);
     if(!refreshConnectionAfterWrite()){
@@ -433,7 +453,69 @@ async function openSampleNotes(){
     updateRepositoryControls(loadingRepositories);
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled}){
+function showStatisticsSetting(enabled){
+    statisticsEnabled=enabled;
+    statisticsToggle.textContent=enabled?"Disable local statistics":"Enable local statistics";
+    statisticsCollection.textContent=enabled?"Collection is on.":"Collection is off.";
+}
+
+async function toggleStatisticsSetting(){
+    if(statisticsToggle.disabled){
+        return;
+    }
+    const request=latestRepositoryRequest;
+    savingStatistics=true;
+    statisticsToggle.disabled=true;
+    statisticsSettingStatus.textContent="Saving local statistics setting…";
+    const result=await chrome.runtime.sendMessage({type:"github.setSampleStatistics",accountId:repositoryAccountId,
+        repositoryId:sampleRepository.id,enabled:!statisticsEnabled}).catch(()=>undefined);
+    savingStatistics=false;
+    if(request===latestRepositoryRequest){
+        if(typeof result?.statisticsEnabled==="boolean"){
+            showStatisticsSetting(result.statisticsEnabled);
+            statisticsSettingStatus.textContent="";
+        }else{
+            statisticsSettingStatus.textContent=result?.message??"Leet2Git could not confirm the local statistics setting.";
+        }
+    }
+    statisticsToggle.disabled=sampleSubmissionSelect.disabled;
+}
+
+function closeStatistics(){
+    latestStatisticsRequest++;
+    statisticsSection.hidden=true;
+    statisticsButton.setAttribute("aria-expanded","false");
+    statisticsButton.textContent="View local statistics";
+    statisticsStatus.textContent="";
+    statisticsResults.replaceChildren();
+}
+
+async function toggleStatisticsView(){
+    if(statisticsButton.disabled){
+        return;
+    }
+    if(!statisticsSection.hidden){
+        closeStatistics();
+        return;
+    }
+    const request=++latestStatisticsRequest;
+    statisticsSection.hidden=false;
+    statisticsButton.setAttribute("aria-expanded","true");
+    statisticsButton.textContent="Close local statistics";
+    statisticsStatus.textContent="Loading local statistics…";
+    const result=(await chrome.runtime.sendMessage({type:"github.sampleStatistics",accountId:repositoryAccountId,
+        repositoryId:sampleRepository.id}).catch(()=>undefined))??{message:"Leet2Git could not load local statistics."};
+    if(request===latestStatisticsRequest){
+        const waiting=result.waiting?`${result.waiting} ${result.waiting===1?"observation is":"observations are"} awaiting storage confirmation.`:"";
+        statisticsStatus.textContent=[result.message,result.warning,waiting].filter(Boolean).join(" ");
+        if(result.data){
+            renderStatistics(statisticsResults,result.data);
+        }
+    }
+}
+
+function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled,
+    statisticsEnabled:collectingStatistics}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
@@ -456,6 +538,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
         }
         showSampleResult("Ready to sync");
         showLearningNotesSetting(learningNotesEnabled===true);
+        showStatisticsSetting(collectingStatistics===true);
         sampleSyncSection.hidden=false;
     }
     if(repositories.length===0){
@@ -621,6 +704,8 @@ sampleSubmissionSelect.addEventListener("change",()=>{
 sampleSyncButton.addEventListener("click",syncSample);
 learningNotesButton.addEventListener("click",toggleLearningNotes);
 sampleNotesButton.addEventListener("click",openSampleNotes);
+statisticsToggle.addEventListener("click",toggleStatisticsSetting);
+statisticsButton.addEventListener("click",toggleStatisticsView);
 createRepositoryForm.addEventListener("submit",(event)=>{
     event.preventDefault();
     if(!createRepositoryButton.disabled){

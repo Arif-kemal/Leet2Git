@@ -29,6 +29,10 @@ Personal learning notes are off by default. In the unpacked development popup, e
 
 > Turn on personal learning notes to keep a Markdown file alongside each problem in your GitHub repository. Open it from Leet2Git and use GitHub's editor to record what worked or what to try next. You can turn off the shortcut at any time and keep every note you've saved.
 
+## Personal statistics
+
+Offer opt-in statistics for submissions observed locally while collection is enabled. Show unique attempted and solved problems separately from submission counts, along with outcomes, languages, difficulty, activity, and progress toward a first accepted submission. The development popup records only sample activity and opens the view on request. [Chrome walkthrough](AUTHENTICATION.md#test-personal-statistics-in-chrome)
+
 ## Repository README index
 
 Offer automatic indexing as a per-account, per-repository opt-in. Use verified problem metadata to group solutions by difficulty and order them by numeric problem ID. Count development samples separately. Publish a changed index with the submission files in the same commit and preserve personal README content. See the [manual verification and recovery instructions](AUTHENTICATION.md#test-readme-indexing-in-chrome).
@@ -40,6 +44,15 @@ Save validated submissions locally before attempting GitHub writes. Process elig
 Reuse bounded, verified Git objects in worker memory while keeping write authorization and branch checks fresh. [Synchronization benchmark](PERFORMANCE.md)
 
 Persist automatic pause per account and repository. Allow a bounded **Sync now** pass and deliberate retries through the same queue, with GitHub cooldowns and publication verification intact. [Chrome walkthrough](AUTHENTICATION.md#test-pause-resume-and-sync-now-in-chrome)
+
+## Future community contributions
+
+- In-extension learning notes editor
+- Customizable charts
+- Topic-based organization and statistics
+- AI-assisted learning recommendations
+- Statistics import and export
+- Advanced learning progress analysis
 
 ## Release checklist
 

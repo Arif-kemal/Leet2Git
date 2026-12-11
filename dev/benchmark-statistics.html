@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Leet2Git IndexedDB benchmark</title>
+  </head>
+  <body>
+    <h1>Leet2Git IndexedDB benchmark</h1>
+    <pre id="result">Measuring native IndexedDB transactions…</pre>
+    <script type="module">
+      import {benchmarkStatistics} from "./benchmark-statistics.mjs";
+
+      const result=document.getElementById("result");
+      window.statisticsBenchmark=benchmarkStatistics().then((rows)=>{
+          result.textContent=JSON.stringify({browser:navigator.userAgent,rows},null,2);
+          return rows;
+      }).catch((error)=>{
+          result.textContent=error.message;
+          throw error;
+      });
+    </script>
+  </body>
+</html>

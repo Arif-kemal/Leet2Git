@@ -33,3 +33,25 @@ node dev/benchmark-sync.mjs . 31
 ```
 
 The benchmark emits counts, timings, and fingerprints of synthetic files. Live elapsed time depends on GitHub, the network, worker restarts, and the repository. The project's 5–10 second target is a goal for typical synchronization.
+
+## Local statistics performance
+
+IndexedDB keeps submission identities, problem progress, totals, and activity buckets behind ordered primary keys. A new observation uses six point reads and six puts in one read-write transaction. An exact duplicate uses one point read. Opening the view reads the account's summary and visits at most seven daily and four weekly buckets. A strict durability transaction commits the observation and all counter changes together. [IndexedDB transactions](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase/transaction)
+
+A bounded `chrome.storage.local` buffer saves the minimum submission metadata while synchronization runs. GitHub work can proceed while that save is pending. Counter updates run separately, and the buffer removes an observation only after the IndexedDB transaction completes. Recovery replays the same identity safely if the worker stops between those two writes. Statistics add zero GitHub and LeetCode requests. [Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+
+The benchmark records synthetic observations one transaction at a time after one warm-up. It measures counter updates and a separate summary read. It excludes fixture generation, buffer staging, popup rendering, and synchronization. The mock uses Node.js 24.22.3 with in-memory transactions and structured cloning. The browser run uses actual IndexedDB in headless Chrome 158.0.8127.36 with a fresh local profile.
+
+| Submissions | Mock total (ms) | Mock median (ms) | Chrome total (ms) | Chrome median (ms) | Chrome 95th percentile (ms) | Chrome summary (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 7.47 | 0.030 | 44.8 | 0.4 | 0.8 | 1.1 |
+| 1,000 | 28.05 | 0.025 | 494.3 | 0.4 | 0.8 | 1.7 |
+| 10,000 | 271.79 | 0.024 | 4,519.7 | 0.4 | 0.7 | 1.3 |
+
+From the checkout, run the Node mock and open the benchmark page in a disposable Chrome profile to measure native IndexedDB. The page prints results after recording all three batch sizes.
+
+```bash
+node dev/benchmark-statistics.mjs
+statistics_profile=$(mktemp -d /tmp/leet2git-statistics.XXXXXX)
+google-chrome --user-data-dir="$statistics_profile" --allow-file-access-from-files "file://$PWD/dev/benchmark-statistics.html"
+```

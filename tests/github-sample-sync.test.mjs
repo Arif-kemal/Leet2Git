@@ -51,6 +51,10 @@ function learningNotesMessage(enabled,repositoryId=repository.id,accountId=user.
     return {type:"github.setLearningNotes",accountId,repositoryId,enabled};
 }
 
+function statisticsMessage(enabled,repositoryId=repository.id,accountId=user.id){
+    return {type:enabled===undefined?"github.sampleStatistics":"github.setSampleStatistics",accountId,repositoryId,enabled};
+}
+
 function indexMessage(enabled,repositoryId=repository.id,accountId=user.id){
     return {type:"github.setReadmeIndex",accountId,repositoryId,enabled};
 }
@@ -708,6 +712,73 @@ test("never contacts GitHub when the submission cannot be stored",async(context)
     assertFailed(await request(syncMessage()),/save|storage|queue/i);
     assert.deepEqual(queuedEntries(local),[]);
     assert.deepEqual(calls,[]);
+});
+
+test("stages observed sample metadata independently of GitHub and synchronization queue failures",async(context)=>{
+    const calls=mockGitHub(context,{...authRoutes(),[getRef]:()=>new Response(null,{status:409})});
+    const {request,restart,local,options,popupSender}=await mockWorker(context);
+    assert.equal((await request("github.repositories")).statisticsEnabled,false);
+    const before=calls.length;
+    assert.equal(await request(statisticsMessage(true),{...popupSender,frameId:1}),undefined);
+    assert.match((await request(statisticsMessage(true,repository.id,99))).message,/connect GitHub/i);
+    assert.match((await request(statisticsMessage(true,otherRepository.id))).message,/test repository/i);
+    assert.deepEqual(await request(statisticsMessage(true)),{statisticsEnabled:true});
+    assert.equal(calls.length,before);
+
+    assertFailed(await request(syncMessage()),/initial commit/i);
+    assert.equal(local.statisticsPending.observations.length,1);
+    assert.equal(local.statisticsPending.observations[0].submission.submissionId,"sample-palindrome-01");
+    assert.ok(!Object.hasOwn(local.statisticsPending.observations[0].submission,"code"));
+    //the Node worker has no IndexedDB, so observations remain staged through restarts and retries
+    await restart();
+    const [entry]=queuedEntries(local);
+    await request(retryMessage(entry.id));
+    assert.equal(local.statisticsPending.observations.length,1);
+    const onlineCalls=calls.length;
+    const view=await request(statisticsMessage());
+    assert.equal(view.collecting,true);
+    assert.equal(view.waiting,1);
+    assert.match(view.message,/unavailable/i);
+    assert.equal(calls.length,onlineCalls);
+
+    options.beforeSet=(items)=>{
+        if(Object.hasOwn(items,queueKey)){
+            throw new Error("Simulated full queue storage.");
+        }
+    };
+    assertFailed(await request(syncMessage(repository.id,"runtime-error")),/save the synchronization queue/i);
+    assert.equal(local.statisticsPending.observations.length,2);
+    assert.equal(calls.length,onlineCalls);
+    assert.deepEqual(await request(statisticsMessage(false)),{statisticsEnabled:false});
+    assertFailed(await request(syncMessage(repository.id,"accepted")),/save the synchronization queue/i);
+    assert.equal(local.statisticsPending.observations.length,2);
+    assert.equal(calls.length,onlineCalls);
+});
+
+test("a slow or failed statistics save allows synchronization to publish",async(context)=>{
+    const calls=mockGitHub(context,{...authRoutes(),...gitRoutes()});
+    const {request,options,local}=await mockWorker(context);
+    assert.deepEqual(await request(statisticsMessage(true)),{statisticsEnabled:true});
+    const release=Promise.withResolvers();
+    options.beforeSet=async(items)=>{
+        if(Object.hasOwn(items,"statisticsPending")){
+            await release.promise;
+            throw new Error(token);
+        }
+    };
+    const synchronization=request(syncMessage());
+    try{
+        await waitFor(()=>calls.includes(patchRef),"GitHub should publish while statistics storage is pending");
+    }finally{
+        release.resolve();
+    }
+    const result=await synchronization;
+    assert.equal(result.status,"synced");
+    assert.match(result.statisticsWarning,/could not save this observation/i);
+    assert.doesNotMatch(result.statisticsWarning,/ghu_|accessToken/);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.equal(local.statisticsPending,undefined);
+    assert.deepEqual(queuedEntries(local),[]);
 });
 
 test("can enqueue a different sample during synchronization and processes both in FIFO order",async(context)=>{

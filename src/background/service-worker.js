@@ -5,6 +5,7 @@ import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
 import {getProblemNotesUrl} from "../github/synchronization.js";
 import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
+import {createStatisticsRecorder} from "./statistics-recorder.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
     clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readLearningNotesEnabled,readReadmeIndexSetting,readSelectedRepository,
@@ -25,6 +26,7 @@ let verifiedAt;
 let lastError;
 let repositoryCache;
 const objectCache=createGitObjectCache();
+const statistics=createStatisticsRecorder();
 
 function queueChanged(){
     chrome.runtime.sendMessage("github.queueChanged").catch(()=>{});
@@ -275,6 +277,7 @@ async function updateRepositories(operation){
     if(isSampleRepository(selected) && await sampleSyncEnabled()){
         result.sampleSyncOptions=sampleOptions;
         result.learningNotesEnabled=await readLearningNotesEnabled(accountId,selected.id);
+        result.statisticsEnabled=await statistics.enabled(accountId,true).catch(()=>undefined);
     }
     return creation?{...result,created:operation.created}:result;
 }
@@ -352,6 +355,28 @@ async function readQueueScope(){
     return {accountId,repository,session,canProcess:isSampleRepository(repository) && await sampleSyncEnabled()};
 }
 
+async function sampleStatistics({accountId,repositoryId,enabled}){
+    const scope=await readQueueScope();
+    if(!scope.canProcess || scope.accountId!==accountId || scope.repository.id!==repositoryId || !await isCurrentSession(scope.session)){
+        return {message:"Connect GitHub and select the development test repository to use local statistics."};
+    }
+    if(enabled!==undefined){
+        await statistics.setEnabled(accountId,true,enabled);
+        return {statisticsEnabled:enabled};
+    }
+    const result=await statistics.snapshot(accountId,true);
+    const selected=await readSelectedRepository(accountId);
+    if(!sameQueueDestination(scope,{accountId,repository:selected}) || !await isCurrentSession(scope.session)){
+        return {message:"Your GitHub account or repository selection changed. Reopen local statistics."};
+    }
+    return result;
+}
+
+function sampleQueueFailure(error){
+    return {status:"failed",message:error instanceof SyncQueueError || error instanceof GitHubAuthError?error.message:
+        "Leet2Git could not save the submission to the synchronization queue."};
+}
+
 async function enqueueSample({accountId,repositoryId,submission}){
     if(!await sampleSyncEnabled()){
         return {status:"failed",message:"Sample synchronization is available in unpacked development installations only."};
@@ -372,12 +397,20 @@ async function enqueueSample({accountId,repositoryId,submission}){
     if(!await isCurrentSession(session).catch(showConnectionError)){
         throw new GitHubAuthError(accountChanged);
     }
+    //stage the observation alongside queue admission so either operation can succeed independently
+    const observation=statistics.observe(accountId,submission);
+    const result=await enqueueVerifiedSample({accountId,repository,submission}).catch(sampleQueueFailure);
+    const statisticsWarning=await observation;
+    return statisticsWarning?{...result,statisticsWarning}:result;
+}
+
+async function enqueueVerifiedSample({accountId,repository,submission}){
     const {entry,added}=await enqueueSync({accountId,repository,submission});
     if(!added){
         return {status:"queued",message:"This submission is already queued."};
     }
     queueChanged();
-    if(await readAutomaticSyncPaused(accountId,repositoryId)){
+    if(await readAutomaticSyncPaused(accountId,repository.id)){
         return {status:"queued",message:"Automatic synchronization is paused. The submission is saved."};
     }
     return processor.wake(entry.id);
@@ -564,23 +597,24 @@ chrome.alarms?.onAlarm.addListener(({name})=>{
     }
 });
 
-async function recoverQueue(){
+async function recoverDevelopmentWork(){
     if(!await sampleSyncEnabled()){
         return;
     }
     await prepareRepositoryStorage();
+    void statistics.recover().catch(()=>{});
     if((await readSyncQueue()).length){
         return processor.restore();
     }
 }
 
-function startQueue(){
-    void recoverQueue().catch(()=>{});
+function startDevelopmentWork(){
+    void recoverDevelopmentWork().catch(()=>{});
 }
 
-chrome.runtime.onStartup?.addListener(startQueue);
-chrome.runtime.onInstalled?.addListener(startQueue);
-startQueue();
+chrome.runtime.onStartup?.addListener(startDevelopmentWork);
+chrome.runtime.onInstalled?.addListener(startDevelopmentWork);
+startDevelopmentWork();
 
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL("src/popup/popup.html") ||
@@ -622,6 +656,17 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         runAction(action,{accountId,repositoryId,enabled}).then(sendResponse);
         return true;
     }
+    if(action==="github.sampleStatistics" || action==="github.setSampleStatistics"){
+        const {accountId,repositoryId,enabled}=message;
+        const setting=action==="github.setSampleStatistics";
+        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
+            (setting && typeof enabled!=="boolean")){
+            return;
+        }
+        sampleStatistics({accountId,repositoryId,enabled:setting?enabled:undefined}).catch(()=>({message:setting?
+            "Leet2Git could not save the local statistics setting.":"Leet2Git could not load local statistics."})).then(sendResponse);
+        return true;
+    }
     if(action==="github.syncSample" || action==="github.openSampleNotes"){
         const {accountId,repositoryId,sampleKey,defaultBranch}=message;
         const openingNotes=action==="github.openSampleNotes";
@@ -638,9 +683,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             runAction(action,{accountId,repositoryId,defaultBranch,submission}).then(sendResponse);
             return true;
         }
-        enqueueSample({accountId,repositoryId,submission}).catch((error)=>({status:"failed",
-            message:error instanceof SyncQueueError || error instanceof GitHubAuthError?error.message:
-                "Leet2Git could not save the submission to the synchronization queue."})).then(sendResponse);
+        enqueueSample({accountId,repositoryId,submission}).catch(sampleQueueFailure).then(sendResponse);
         return true;
     }
     if(action==="github.createRepository"){
