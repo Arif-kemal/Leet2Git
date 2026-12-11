@@ -54,8 +54,8 @@ Selections are saved by GitHub account ID. Future operations that use a saved se
 
 1. Start the local authentication backend and use **Reload** in `chrome://extensions` for the unpacked extension. Open the popup and connect GitHub.
 2. Confirm that the development App installation has Contents read and write access to `Arif-kemal/Leet2Git-Creation-Test`. The repository needs an initial commit and an unprotected default branch. Start with `Easy/0009-palindrome-number/` absent to see every transition.
-3. Click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select repository**. The **Development only** section shows the destination and the **Palindrome Number sample submission** selector.
-4. Select each sample in the order below and click **Sync sample solution** after each selection. After every successful sync, use **View commit on GitHub** to inspect the changed files. Each update is one commit. Samples 7 and 8 display **Nothing to update** and leave the branch history unchanged.
+3. Click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select repository**. The **Development only** section shows the destination and the **Sample submission** selector.
+4. Leave README indexing disabled for this walkthrough. Select each sample in the order below and click **Sync sample solution** after each selection. After every successful sync, use **View commit on GitHub** to inspect the changed files. Each update is one commit. Samples 7 and 8 display **Nothing to update** and leave the branch history unchanged.
 
 | Sample | Expected result |
 | --- | --- |
@@ -69,6 +69,31 @@ Selections are saved by GitHub account ID. Future operations that use a saved se
 | 8. Python · Older delayed Wrong Answer | Leaves the files and branch history unchanged. |
 
 Check that the original `Easy/0001-two-sum/` sample, root README, and any learning notes are intact. If a response is uncertain, the next click checks the prior update. Click again after verification to send the selected sample.
+
+## Test README indexing in Chrome
+
+1. Start the backend using the command above, reload the unpacked extension in `chrome://extensions`, and connect GitHub. In the popup, refresh repositories and select `Arif-kemal/Leet2Git-Creation-Test`.
+2. Review the root README on GitHub. In the popup, click **Enable README indexing** to approve adding a marked index to that repository. The setting takes effect on the next sample synchronization that changes files.
+3. Select **9. Same Tree · JavaScript · Accepted** and click **Sync sample solution**. Open **View commit on GitHub** and verify that one commit adds the solution files and the root index. If Palindrome Number already has managed metadata, the index includes it on initialization. Otherwise, sync **1. Python · Wrong Answer** next. The **Easy** section lists #9 before #100. The unmanaged Two Sum sample remains outside the index.
+4. Sync **10. Add Two Numbers · Python · Accepted**, then **11. Regular Expression Matching · Python · Wrong Answer**. Verify that #2 appears under **Medium** and #10 under **Hard**. Sample rows carry a sample-data label and the counts separate them from genuine problems.
+5. If Palindrome Number lacks a JavaScript solution, sync **6. JavaScript · Accepted** and check that its single row links to both languages. Repeating the same sample shows **Nothing to update** and keeps the branch history unchanged.
+6. If starting with Python and JavaScript for Palindrome Number, sync options **12. Palindrome Number · C · Accepted**, **13. Palindrome Number · C++ · Accepted**, and **14. Palindrome Number · Java · Accepted** in that order. After each sync, open the repository root README and compare the **Solutions** cell with the table below. Hover over **+1** or **+2** on a desktop browser to see every language. Click or tap either link to open the problem README and find every solution. The Same Tree row has one language link throughout.
+7. For a conflict check, edit one line inside the generated index before syncing a remaining new sample. Verify that the popup reports the index conflict, the sample files synchronize, and the root README bytes remain as you edited them. **Disable README indexing** pauses index updates and leaves the section in place.
+
+| Palindrome Number after syncing | Root README links | Tooltip on the last link |
+| --- | --- | --- |
+| Python and JavaScript | JavaScript, Python | |
+| Option 12 | C, JavaScript, Python | |
+| Option 13 | C, C++, JavaScript, +1 | C, C++, JavaScript, Python |
+| Option 14 | C, C++, Java, +2 | C, C++, Java, JavaScript, Python |
+
+## README index ownership and recovery
+
+The index lives in a root `README.md` between `<!-- LEET2GIT:START -->` and `<!-- LEET2GIT:END -->`. A hidden HTML comment stores a versioned cache of the displayed rows and a SHA-256 integrity hash that covers the cache and generated Markdown. Leet2Git preserves the exact text outside the markers and skips alternate root README filenames. An authenticated GitHub account and repository pair holds the local opt-in and the last verified branch head. At that head, a sync can reuse the sealed rows and verify only the problem being updated. Initial indexing, a changed remote head, or a fresh opt-in triggers a check of candidate problem directories under `Easy`, `Medium`, and `Hard`. Only problem metadata with matching managed files contributes rows.
+
+An intact index generated with the earlier full-language layout remains valid. The compact layout takes effect the next time its index rows change.
+
+If the app reports a conflict, review the root README and the affected problem metadata. To recover an edited section, restore a known-good managed block from Git history while keeping personal text, or back up the block and manually remove it, including both markers and the hidden index comment. Then click **Disable README indexing** and **Enable README indexing** to approve initialization again. The next meaningful sync checks the managed problem directories and adds a new section. Unmanaged sample folders such as the original Two Sum remain excluded.
 
 ## Run automated tests
 

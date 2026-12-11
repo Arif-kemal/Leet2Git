@@ -4,8 +4,9 @@ import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
 import {GitHubSyncError,synchronizeManagedSubmission,verifyReferenceUpdate} from "../github/synchronization.js";
 import {
-    clearGitHubSession,clearPendingReferenceUpdate,readGitHubSession,readPendingReferenceUpdate,readSelectedRepository,
-    restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,savePendingReferenceUpdate,saveSelectedRepository
+    clearGitHubSession,clearPendingReferenceUpdate,readGitHubSession,readPendingReferenceUpdate,readReadmeIndexSetting,
+    readSelectedRepository,restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,savePendingReferenceUpdate,
+    saveReadmeIndexSetting,saveSelectedRepository
 } from "../storage/storage.js";
 
 const repositoryActions=["github.repositories","github.refreshRepositories","github.selectRepository","github.createRepository"];
@@ -254,10 +255,67 @@ async function updateRepositories(operation){
         message="That repository is no longer available. Choose an available repository.";
     }
     const result={accountId,repositories,selected,selectionUnavailable:!!saved && !selected,message};
+    if(selected){
+        result.readmeIndexEnabled=!!await readReadmeIndexSetting(accountId,selected.id);
+    }
     if(isSampleRepository(selected) && await sampleSyncEnabled()){
         result.sampleSyncOptions=sampleOptions;
     }
     return creation?{...result,created:operation.created}:result;
+}
+
+async function setReadmeIndex({accountId,repositoryId,enabled}){
+    await prepareSessionStorage();
+    const session=await readValidSession().catch(showConnectionError);
+    if(!session || session.user.id!==accountId){
+        return {message:"Check your GitHub connection and reopen the popup before changing README indexing."};
+    }
+    await prepareRepositoryStorage();
+    const selected=await readSelectedRepository(accountId);
+    if(selected?.id!==repositoryId){
+        return {message:"The selected repository changed. Refresh repositories before changing README indexing."};
+    }
+    const current=await readReadmeIndexSetting(accountId,repositoryId);
+    if(!await isCurrentSession(session).catch(showConnectionError)){
+        return {message:accountChanged};
+    }
+    if(enabled!==!!current){
+        const setting=enabled?{enabled:true,approvalId:crypto.randomUUID()}:undefined;
+        await saveReadmeIndexSetting(accountId,repositoryId,setting);
+    }
+    return {readmeIndexEnabled:enabled};
+}
+
+function indexApprovalId(setting){
+    const id=setting?.approvalId;
+    return typeof id==="string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)?id:undefined;
+}
+
+async function finishReferenceUpdate(repositoryId,{branch,commitSha,indexState}){
+    if(indexState){
+        const {accountId,approvalId,verified}=indexState;
+        const setting=await readReadmeIndexSetting(accountId,repositoryId);
+        //a recovered write must not use up a newer approval or re-enable indexing
+        if(setting && indexApprovalId(setting)===approvalId && (verified || approvalId)){
+            const verifiedHead=verified?{branch,sha:commitSha}:setting.verifiedHead;
+            await saveReadmeIndexSetting(accountId,repositoryId,verifiedHead?{enabled:true,verifiedHead}:{enabled:true});
+        }
+    }
+    await clearPendingReferenceUpdate(repositoryId);
+}
+
+function sampleCommitResult(commitSha,{indexUpdated,indexWarning},verifiedPrevious=false){
+    const result={status:"synced",commitSha};
+    if(verifiedPrevious){
+        result.verifiedPrevious=true;
+    }
+    if(indexUpdated){
+        result.indexUpdated=true;
+    }
+    if(indexWarning){
+        result.indexWarning=indexWarning;
+    }
+    return result;
 }
 
 function isSampleRepository(repository){
@@ -288,7 +346,7 @@ function sampleSyncError(error){
     return "Leet2Git could not synchronize the sample solution. Check your connection and try again.";
 }
 
-function showSyncConnectionError(error){
+function showConnectionError(error){
     if(error instanceof GitHubAuthError){
         lastError=error.message;
         chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});
@@ -301,7 +359,7 @@ async function syncSample({accountId,repositoryId,submission}){
         return {status:"failed",message:"Sample synchronization is available in unpacked development installations only."};
     }
     await prepareSessionStorage();
-    const session=await readValidSession().catch(showSyncConnectionError);
+    const session=await readValidSession().catch(showConnectionError);
     if(!session){
         throw new GitHubAuthError("Connect GitHub before synchronizing.");
     }
@@ -316,13 +374,13 @@ async function syncSample({accountId,repositoryId,submission}){
 
     const {accessToken}=session;
     let recovering=false;
-    let recorded=false;
+    let recorded;
     async function checkDestination(){
         const current=await readSelectedRepository(accountId);
         if(current?.id!==repositoryId || !isSampleRepository(current)){
             throw new GitHubAuthError(syncSelectionChanged);
         }
-        if(!await isCurrentSession(session).catch(showSyncConnectionError)){
+        if(!await isCurrentSession(session).catch(showConnectionError)){
             throw new GitHubAuthError(accountChanged);
         }
     }
@@ -344,29 +402,37 @@ async function syncSample({accountId,repositoryId,submission}){
         if(recovering){
             const previous=await verifyReferenceUpdate({accessToken,repository,pending});
             await checkDestination();
+            if(previous.state==="synced"){
+                await finishReferenceUpdate(repositoryId,pending);
+                return sampleCommitResult(previous.commitSha,pending,true);
+            }
             await clearPendingReferenceUpdate(repositoryId);
-            return previous.state==="synced"?{status:"synced",commitSha:previous.commitSha,verifiedPrevious:true}:
-                {status:"failed",message:"The previous commit is absent from the branch. Click Sync sample solution to try again."};
+            return {status:"failed",message:"The previous commit is absent from the branch. Click Sync sample solution to try again."};
         }
+        const indexSetting=await readReadmeIndexSetting(accountId,repositoryId);
+        const approvalId=indexApprovalId(indexSetting);
         const result=await synchronizeManagedSubmission({
             accessToken,repository,submission,
             commitMessage:`Sync sample ${submission.problemTitle} (${submission.language}, ${submission.status})`,
+            readmeIndex:indexSetting?{allowInitialize:!!approvalId,verifiedHead:indexSetting.verifiedHead}:undefined,
             beforeWrite:checkDestination,
             recordReferenceUpdate:async(pending)=>{
                 //save the expected commit before the branch update can leave this browser
-                await savePendingReferenceUpdate(repositoryId,pending);
-                recorded=true;
+                const indexState=pending.indexReady && indexSetting?{accountId,approvalId,verified:pending.indexVerified===true}:undefined;
+                const entry={...pending,indexState};
+                await savePendingReferenceUpdate(repositoryId,entry);
+                recorded=entry;
             }
         });
         if(recorded){
-            await clearPendingReferenceUpdate(repositoryId).catch(()=>{});
+            await finishReferenceUpdate(repositoryId,recorded).catch(()=>{});
         }
-        return result.state==="synced"?{status:"synced",commitSha:result.commitSha}:{status:"unchanged"};
+        return result.state==="synced"?sampleCommitResult(result.commitSha,result):{status:"unchanged"};
     }catch(error){
         if(recorded && !error.outcomeUnknown){
             await clearPendingReferenceUpdate(repositoryId).catch(()=>{});
         }
-        if(error.status===401 && await isCurrentSession(session).catch(showSyncConnectionError)){
+        if(error.status===401 && await isCurrentSession(session).catch(showConnectionError)){
             await forgetSession();
             lastError=sampleSyncError(error);
             chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});
@@ -385,14 +451,15 @@ function runAction(action,input){
     const selection=action==="github.selectRepository"?input:undefined;
     const creation=action==="github.createRepository"?input:undefined;
     const sampleSync=action==="github.syncSample";
-    const repositoryAction=sampleSync || repositoryActions.includes(action);
+    const settingIndex=action==="github.setReadmeIndex";
+    const repositoryAction=sampleSync || settingIndex || repositoryActions.includes(action);
     if(currentAction){
         if(action==="github.status" && currentAction.name==="github.connect"){
             return Promise.resolve({state:"connecting"});
         }
         const sameSelection=selection?.repositoryId===currentAction.selection?.repositoryId &&
             selection?.accountId===currentAction.selection?.accountId;
-        if((action===currentAction.name && sameSelection) || (action==="github.status" && !currentAction.repositoryAction) ||
+        if((!settingIndex && action===currentAction.name && sameSelection) || (action==="github.status" && !currentAction.repositoryAction) ||
             (action==="github.repositories" && currentAction.name==="github.refreshRepositories")){
             return currentAction.result;
         }
@@ -404,10 +471,14 @@ function runAction(action,input){
     }
 
     const operation={name:action,selection,creation,repositoryAction};
-    const work=sampleSync?syncSample(input):repositoryAction?updateRepositories(operation):updateConnection(action);
+    const work=sampleSync?syncSample(input):settingIndex?setReadmeIndex(input):
+        repositoryAction?updateRepositories(operation):updateConnection(action);
     operation.result=work.catch((error)=>{
         if(sampleSync){
             return {status:"failed",message:sampleSyncError(error)};
+        }
+        if(settingIndex){
+            return {message:error instanceof GitHubAuthError?error.message:"Leet2Git could not save the README indexing setting. Try again."};
         }
         if(repositoryAction && !(error instanceof GitHubAuthError)){
             if(operation.created){
@@ -449,6 +520,15 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         return;
     }
     const action=typeof message==="string"?message:message?.type;
+    if(action==="github.setReadmeIndex"){
+        const {accountId,repositoryId,enabled}=message;
+        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
+            typeof enabled!=="boolean"){
+            return;
+        }
+        runAction(action,{accountId,repositoryId,enabled}).then(sendResponse);
+        return true;
+    }
     if(action==="github.syncSample"){
         const {accountId,repositoryId,sampleKey}=message;
         if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0){

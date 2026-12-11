@@ -41,10 +41,15 @@
             <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
           </form>
         </details>
+        <section id="github-readme-index" aria-label="README indexing" hidden>
+          <p id="github-readme-index-description">Enabling indexing lets Leet2Git add a marked solution index to the root README. Your text outside the index stays intact.</p>
+          <button id="github-toggle-readme-index" type="button" aria-describedby="github-readme-index-description" disabled>Enable README indexing</button>
+          <p id="github-readme-index-status" role="status"></p>
+        </section>
         <section id="github-sample-sync" aria-labelledby="github-sample-heading" hidden>
           <h2 id="github-sample-heading">Development only</h2>
           <p id="github-sample-destination"></p>
-          <label for="github-sample-submission">Palindrome Number sample submission</label>
+          <label for="github-sample-submission">Sample submission (1–8 use Palindrome Number)</label>
           <select id="github-sample-submission" disabled></select>
           <div role="status">
             <p id="github-sample-status"></p>

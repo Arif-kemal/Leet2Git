@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {test} from "node:test";
-import {sampleOptions,getSampleSubmission} from "../dev/submission-samples.js";
+import {getSampleSubmission} from "../dev/submission-samples.js";
 import {sampleSubmission as legacySample} from "../dev/sample-submission.js";
 import {planManagedSubmission} from "../src/github/managed-submission-files.js";
 import {generateSubmissionFiles} from "../src/github/submission-files.js";
@@ -122,7 +122,7 @@ async function acceptedFiles(){
 test("publishes six commits for the eight development samples and preserves unmodified paths",async(context)=>{
     const {contents,commits,requests}=mockRepository(context);
     const results=[];
-    for(const {key} of sampleOptions){
+    for(const key of ["wrong-answer","runtime-error","accepted","time-limit","newer-accepted","javascript","duplicate","delayed"]){
         results.push((await sync(getSampleSubmission(key))).state);
     }
     assert.deepEqual(results,["synced","synced","synced","synced","synced","synced","unchanged","unchanged"]);

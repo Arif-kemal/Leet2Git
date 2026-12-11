@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {sampleOptions} from "../dev/submission-samples.js";
 
 const token="ghu_sync_fixture";
 const user={id:42,login:"Arif-kemal"};
@@ -11,6 +12,7 @@ const repository={
 const otherRepository={...repository,id:102,name:"Ordinary-Repository"};
 const installation={id:77,permissions:{contents:"write"},suspended_at:null};
 const selectionKey=`githubRepository:${user.id}`;
+const indexKey=`githubReadmeIndex:${user.id}:${repository.id}`;
 const pendingKey=`githubSampleReferenceUpdate:${repository.id}`;
 const installationsPath="GET /user/installations?per_page=100";
 const repositoriesPath=`GET /user/installations/${installation.id}/repositories?per_page=100`;
@@ -36,6 +38,10 @@ function selection({id,owner,name,default_branch:defaultBranch}){
 
 function syncMessage(repositoryId=repository.id,sampleKey="wrong-answer"){
     return {type:"github.syncSample",accountId:user.id,repositoryId,sampleKey};
+}
+
+function indexMessage(enabled,repositoryId=repository.id,accountId=user.id){
+    return {type:"github.setReadmeIndex",accountId,repositoryId,enabled};
 }
 
 async function mockWorker(context){
@@ -156,7 +162,7 @@ test("rejects revoked repository access even with a cached eligible repository",
     const {request}=await mockWorker(context);
     const listed=await request("github.repositories");
     assert.equal(listed.selected?.id,repository.id);
-    assert.equal(listed.sampleSyncOptions?.length,8);
+    assert.deepEqual(listed.sampleSyncOptions,sampleOptions);
     routes[repositoriesPath]=()=>Response.json({repositories:[otherRepository]});
     assertFailed(await request(syncMessage()),/write access|available|permission/i);
     assert.equal(calls.filter((call)=>call===repositoriesPath).length,2);
@@ -204,6 +210,48 @@ test("does not accept sample-sync requests from unauthorized extension senders",
     assert.deepEqual(calls,[]);
 });
 
+test("stores README approval only for the verified popup selection and scopes it by repository",async(context)=>{
+    const calls=mockGitHub(context,authRoutes());
+    const {request,local,popupSender}=await mockWorker(context);
+    assert.equal((await request("github.repositories")).readmeIndexEnabled,false);
+    const before=calls.length;
+    assert.equal(await request(indexMessage(true),{...popupSender,frameId:1}),undefined);
+    assert.equal(await request(indexMessage("true")),undefined);
+    assert.match((await request(indexMessage(true,otherRepository.id))).message,/selected repository/i);
+    assert.equal(local[indexKey],undefined);
+    assert.deepEqual(await request(indexMessage(true)),{readmeIndexEnabled:true});
+    assert.equal(calls.length,before);
+    assert.ok(local[indexKey].approvalId);
+    const select=(repositoryId)=>request({type:"github.selectRepository",accountId:user.id,repositoryId});
+    assert.equal((await select(otherRepository.id)).readmeIndexEnabled,false);
+    assert.deepEqual(await request(indexMessage(true,otherRepository.id)),{readmeIndexEnabled:true});
+    assert.equal((await select(repository.id)).readmeIndexEnabled,true);
+    assert.deepEqual(await request(indexMessage(false)),{readmeIndexEnabled:false});
+    assert.equal(local[indexKey],undefined);
+    assert.equal((await select(otherRepository.id)).readmeIndexEnabled,true);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("isolates README approval between authenticated accounts on the same repository",async(context)=>{
+    const routes=authRoutes();
+    const calls=mockGitHub(context,routes);
+    const {request,local,restart,sessionData}=await mockWorker(context);
+    assert.match((await request(indexMessage(true,repository.id,88))).message,/GitHub connection/i);
+    assert.deepEqual(await request(indexMessage(true)),{readmeIndexEnabled:true});
+    const originalApproval=local[indexKey];
+    const nextUser={id:88,login:"another-user"};
+    sessionData.githubSession={...session(),user:nextUser};
+    local[`githubRepository:${nextUser.id}`]={...selection(repository),accountId:nextUser.id};
+    routes["GET /user"]=()=>Response.json(nextUser);
+    await restart();
+    assert.equal((await request("github.repositories")).readmeIndexEnabled,false);
+    assert.match((await request(indexMessage(false))).message,/GitHub connection/i);
+    assert.deepEqual(await request(indexMessage(true,repository.id,nextUser.id)),{readmeIndexEnabled:true});
+    assert.notEqual(local[`githubReadmeIndex:${nextUser.id}:${repository.id}`].approvalId,originalApproval.approvalId);
+    assert.deepEqual(local[indexKey],originalApproval);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
 test("uses only the selected development fixture and targets the new problem directory",async(context)=>{
     const {request}=await mockWorker(context);
     const routes={...authRoutes(),...gitRoutes()};
@@ -226,6 +274,37 @@ test("uses only the selected development fixture and targets the new problem dir
     assert.deepEqual(written.tree.map(({path})=>path).sort(),[".leet2git.json","README.md","solution.js"].map((file)=>prefix+file));
     assert.match(written.tree.find(({path})=>path.endsWith("solution.js")).content,/function isPalindrome/);
     assert.equal(written.base_tree,oldTree);
+});
+
+test("publishes the explicit README opt-in with the submission and consumes that approval",async(context)=>{
+    const {request,local}=await mockWorker(context);
+    const trees=[];
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [postTree]:async(request)=>{
+            trees.push(await request.json());
+            return Response.json({sha:newTree},{status:201});
+        }
+    });
+    assert.deepEqual(await request(indexMessage(true)),{readmeIndexEnabled:true});
+    assert.deepEqual(calls,[]);
+    const initial=await request(syncMessage());
+    assert.equal(initial.status,"synced",initial.message);
+    assert.equal(initial.indexUpdated,true);
+    const readme=trees[0].tree.find(({path})=>path==="README.md");
+    assert.ok(readme);
+    assert.match(readme.content,/<!-- LEET2GIT:START -->/);
+    assert.equal(trees[0].tree.length,4);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    const verifiedHead={branch,sha:newCommit};
+    assert.deepEqual(local[indexKey],{enabled:true,verifiedHead});
+
+    //a remote README deletion does not reuse the old approval
+    const later=await request(syncMessage(repository.id,"runtime-error"));
+    assert.equal(later.status,"synced",later.message);
+    assert.match(later.indexWarning,/README|index/i);
+    assert.ok(!trees[1].tree.some(({path})=>path==="README.md"));
+    assert.deepEqual(local[indexKey],{enabled:true,verifiedHead});
 });
 
 test("rejects a concurrent sample sync and completes against the original selection before changing it",async(context)=>{
@@ -347,4 +426,32 @@ test("requires a separate click to retry after verifying a lost update did not p
     const result=await request(syncMessage());
     assert.equal(result.status,"synced",result.message);
     assert.equal(result.commitSha,newCommit);
+});
+
+test("verifies an ambiguous indexed commit after restart without reusing or losing approval",async(context)=>{
+    const {request,local,restart}=await mockWorker(context);
+    let published=false;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>ref(published?newCommit:oldCommit),
+        [patchRef]:()=>{
+            published=true;
+            throw new Error("Response lost after the branch was updated.");
+        }
+    });
+    await request(indexMessage(true));
+    const id=local[indexKey].approvalId;
+    assert.equal((await request(syncMessage())).status,"uncertain");
+    assert.equal(local[indexKey].approvalId,id);
+    assert.deepEqual(local[pendingKey].indexState,{accountId:user.id,approvalId:id,verified:true});
+    assert.equal(local[pendingKey].indexUpdated,true);
+    await restart();
+    const recoveryIndex=calls.length;
+    const recovered=await request(syncMessage(repository.id,"runtime-error"));
+    assert.equal(recovered.status,"synced",recovered.message);
+    assert.equal(recovered.verifiedPrevious,true);
+    assert.equal(recovered.indexUpdated,true);
+    assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
+    assert.deepEqual(local[indexKey],{enabled:true,verifiedHead:{branch,sha:newCommit}});
+    assert.equal(local[pendingKey],undefined);
 });

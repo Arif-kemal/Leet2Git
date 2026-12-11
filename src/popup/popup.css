@@ -78,6 +78,7 @@ select {
 }
 
 #github-create-repository-options,
+#github-readme-index,
 #github-sample-sync {
   margin-top: 0.75rem;
 }

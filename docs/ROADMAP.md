@@ -21,6 +21,10 @@ Synchronize each problem and language independently. Retain the newest accepted 
 
 Manage problem files through versioned `.leet2git.json` metadata and verify their content hashes before updating. Preserve unmanaged files and the previous development sample as existing repository content. Each update uses one commit for all changed managed files.
 
+## Repository README index
+
+Offer automatic indexing as a per-account, per-repository opt-in. Use verified problem metadata to group solutions by difficulty and order them by numeric problem ID. Count development samples separately. Publish a changed index with the submission files in the same commit and preserve personal README content. See the [manual verification and recovery instructions](AUTHENTICATION.md#test-readme-indexing-in-chrome).
+
 ## Release checklist
 
 - Remove the development sample fixtures and the worker import, sample action, sample recovery storage, and popup selector before packaging a production release.

@@ -32,14 +32,35 @@ export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch}){
     return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch}});
 }
 
+export async function readReadmeIndexSetting(accountId,repositoryId){
+    const key=`githubReadmeIndex:${accountId}:${repositoryId}`;
+    const stored=await chrome.storage.local.get(key);
+    return stored[key]?.enabled===true?stored[key]:undefined;
+}
+
+export function saveReadmeIndexSetting(accountId,repositoryId,setting){
+    const key=`githubReadmeIndex:${accountId}:${repositoryId}`;
+    return setting?chrome.storage.local.set({[key]:setting}):chrome.storage.local.remove(key);
+}
+
 export async function readPendingReferenceUpdate(repositoryId){
     const key=`githubSampleReferenceUpdate:${repositoryId}`;
     const stored=await chrome.storage.local.get(key);
     return stored[key];
 }
 
-export function savePendingReferenceUpdate(repositoryId,{branch,previousSha,commitSha}){
-    return chrome.storage.local.set({[`githubSampleReferenceUpdate:${repositoryId}`]:{branch,previousSha,commitSha}});
+export function savePendingReferenceUpdate(repositoryId,{branch,previousSha,commitSha,indexState,indexUpdated,indexWarning}){
+    const pending={branch,previousSha,commitSha};
+    if(indexState){
+        pending.indexState=indexState;
+    }
+    if(indexUpdated){
+        pending.indexUpdated=true;
+    }
+    if(indexWarning){
+        pending.indexWarning=indexWarning;
+    }
+    return chrome.storage.local.set({[`githubSampleReferenceUpdate:${repositoryId}`]:pending});
 }
 
 export function clearPendingReferenceUpdate(repositoryId){

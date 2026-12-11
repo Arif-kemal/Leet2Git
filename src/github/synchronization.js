@@ -1,6 +1,7 @@
 import {classifyRateLimit,githubRequest} from "./api.js";
 import {getManagedFiles,hashManagedContent,managedSubmissionPaths,parseManagedMetadata,planManagedSubmission} from "./managed-submission-files.js";
-import {generateSubmissionFiles} from "./submission-files.js";
+import {indexEntryFromMetadata,IndexConflictError,inspectReadmeIndex,updateReadmeIndex} from "./readme-index.js";
+import {generateSubmissionFiles,isSafeSubmissionPath} from "./submission-files.js";
 import {normalizeSubmission} from "./submission.js";
 
 export class GitHubSyncError extends Error{
@@ -116,8 +117,8 @@ async function blobId(content,length){
     return Array.from(new Uint8Array(hash),(byte)=>byte.toString(16).padStart(2,"0")).join("");
 }
 
-async function getProblemTree(request,rootSha,directories){
-    let tree=await getTree(request,rootSha);
+async function getProblemTree(readTree,rootSha,directories){
+    let tree=await readTree(rootSha);
     //walk just the relevant directories without scanning the whole repository
     for(const directory of directories){
         const entry=findEntry(tree,directory);
@@ -127,14 +128,14 @@ async function getProblemTree(request,rootSha,directories){
         if(entry.type!=="tree" || entry.mode!=="040000"){
             throw fileConflict();
         }
-        tree=await getTree(request,objectId(entry.sha,rootSha.length));
+        tree=await readTree(objectId(entry.sha,rootSha.length));
     }
     return tree;
 }
 
-async function inspectFiles(request,rootSha,files){
+async function inspectFiles(readTree,rootSha,files){
     const directories=files[0].path.split("/").slice(0,-1);
-    const tree=await getProblemTree(request,rootSha,directories);
+    const tree=await getProblemTree(readTree,rootSha,directories);
     const entries=files.map(({path})=>findEntry(tree,path.split("/").at(-1)));
     if(entries.every((entry)=>!entry)){
         return false;
@@ -170,9 +171,24 @@ async function getManagedBlob(request,entry,length){
     return bytes;
 }
 
-async function inspectManagedFiles(request,rootSha,submission,paths){
-    const {folder,metadataPath,readmePath,solutionPaths}=paths;
-    const tree=await getProblemTree(request,rootSha,folder.split("/"));
+function decodeUtf8(bytes){
+    return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+}
+
+async function readProblemMetadata(request,tree,length,submission){
+    const entry=findEntry(tree,".leet2git.json");
+    if(entry){
+        const bytes=await getManagedBlob(request,entry,length);
+        try{
+            return await parseManagedMetadata(decodeUtf8(bytes),submission);
+        }catch{
+            throw new GitHubSyncError("invalidManagedMetadata","Leet2Git could not verify the existing submission metadata.");
+        }
+    }
+}
+
+async function verifyManagedFiles(request,tree,length,submission,paths,metadata){
+    const {readmePath,solutionPaths}=paths;
     const entryFor=(path)=>findEntry(tree,path.split("/").at(-1));
     const pathsToCheck=[readmePath,...Object.values(solutionPaths)];
     const managedNames=new Set(pathsToCheck.map((path)=>path.split("/").at(-1).toLowerCase()));
@@ -183,18 +199,6 @@ async function inspectManagedFiles(request,rootSha,submission,paths){
         throw fileConflict();
     }
     const candidates=new Map(pathsToCheck.map((path)=>[path,entryFor(path)]));
-    const metadataEntry=entryFor(metadataPath);
-    let metadata;
-    if(metadataEntry){
-        const bytes=await getManagedBlob(request,metadataEntry,rootSha.length);
-        try{
-            const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
-            metadata=await parseManagedMetadata(text,submission);
-        }catch{
-            throw new GitHubSyncError("invalidManagedMetadata","Leet2Git could not verify the existing submission metadata.");
-        }
-    }
-
     const managed=new Map(metadata?getManagedFiles(metadata,submission).map(({path,hash})=>[path,hash]):[]);
     //every reserved path must agree with the ownership record before we update anything
     for(const [path,entry] of candidates){
@@ -203,18 +207,98 @@ async function inspectManagedFiles(request,rootSha,submission,paths){
         }
     }
     for(const [path,hash] of managed){
-        const bytes=await getManagedBlob(request,candidates.get(path),rootSha.length);
+        const bytes=await getManagedBlob(request,candidates.get(path),length);
         if(await hashManagedContent(bytes)!==hash){
             throw fileConflict();
         }
     }
+}
+
+async function inspectManagedFiles(request,readTree,rootSha,submission,paths){
+    const tree=await getProblemTree(readTree,rootSha,paths.folder.split("/"));
+    const metadata=await readProblemMetadata(request,tree,rootSha.length,submission);
+    await verifyManagedFiles(request,tree,rootSha.length,submission,paths,metadata);
     try{
-        return (await planManagedSubmission(submission,metadata)).files;
+        return await planManagedSubmission(submission,metadata);
     }catch(error){
         if(error instanceof TypeError){
             throw new GitHubSyncError("submissionConflict",error.message);
         }
         throw error;
+    }
+}
+
+async function readIndexEntries(request,readTree,rootSha,root,currentFolder){
+    const entries=[];
+    //only inspect the direct problem folders under the three managed difficulties
+    for(const difficulty of ["Easy","Medium","Hard"]){
+        const group=findEntry(root,difficulty);
+        if(group?.type!=="tree" || group.mode!=="040000"){
+            continue;
+        }
+        const problems=await readTree(objectId(group.sha,rootSha.length));
+        for(const problem of problems){
+            const folder=`${difficulty}/${problem.path}`;
+            if(folder===currentFolder || !/^\d{4,16}-[a-z0-9][a-z0-9-]*$/.test(problem.path) ||
+                !isSafeSubmissionPath(folder) || problem.type!=="tree" || problem.mode!=="040000"){
+                continue;
+            }
+            const tree=await readTree(objectId(problem.sha,rootSha.length));
+            const metadata=await readProblemMetadata(request,tree,rootSha.length);
+            if(metadata){
+                const entry=indexEntryFromMetadata(metadata);
+                const paths=managedSubmissionPaths(entry);
+                if(paths.folder!==folder){
+                    throw fileConflict();
+                }
+                findEntry(problems,problem.path);
+                await verifyManagedFiles(request,tree,rootSha.length,entry,paths,metadata);
+                entries.push(entry);
+            }
+        }
+    }
+    return entries;
+}
+
+async function planIndexUpdate(request,readTree,rootSha,folder,metadata,allowInitialize,reuseEntries){
+    const indexPath="README.md";
+    let indexReady=false;
+    try{
+        const root=await readTree(rootSha);
+        if(root.some(({path})=>{
+            const name=comparableName(path);
+            return /^readme(?:\.[a-z0-9]+)?$/.test(name) && name!=="readme.md";
+        })){
+            return {indexWarning:"README index skipped because another root README filename is present."};
+        }
+        const entry=findEntry(root,indexPath);
+        const content=entry?decodeUtf8(await getManagedBlob(request,entry,rootSha.length)):undefined;
+        const inspection=await inspectReadmeIndex(content);
+        indexReady=inspection.state==="managed";
+        if(!indexReady && !allowInitialize){
+            return {indexWarning:"The README index is missing. Verify the root README, then enable indexing again to approve initialization."};
+        }
+
+        const current=indexEntryFromMetadata(metadata);
+        let entries=inspection.entries;
+        if(indexReady && reuseEntries){
+            const previous=entries.find(({problemId})=>problemId===current.problemId);
+            if(previous && (previous.problemSlug!==current.problemSlug || previous.difficulty!==current.difficulty)){
+                throw fileConflict();
+            }
+            entries=entries.filter(({problemId})=>problemId!==current.problemId);
+        }else{
+            entries=await readIndexEntries(request,readTree,rootSha,root,folder);
+        }
+        const updated=await updateReadmeIndex(content,[...entries,current],{allowInitialize,inspection});
+        if(updated===content){
+            return {indexReady:true,indexVerified:true};
+        }
+        return {file:{path:indexPath,content:updated},indexReady:true,indexVerified:true,indexUpdated:true};
+    }catch(error){
+        const indexWarning=error instanceof IndexConflictError?`README index skipped. ${error.message}`:
+            "README index skipped because Leet2Git could not verify the root README or managed problem data.";
+        return {...(indexReady?{indexReady:true}:{}),indexWarning};
     }
 }
 
@@ -232,13 +316,22 @@ function branchProtected(){
 
 export async function synchronizeSubmission(options){
     const files=generateSubmissionFiles(options.submission);
-    return synchronizeFiles(options,async(request,rootSha)=>await inspectFiles(request,rootSha,files)?[]:files);
+    return synchronizeFiles(options,async(request,readTree,rootSha)=>({files:await inspectFiles(readTree,rootSha,files)?[]:files}));
 }
 
 export async function synchronizeManagedSubmission(options){
     const submission=normalizeSubmission(options.submission);
     const paths=managedSubmissionPaths(submission);
-    return synchronizeFiles(options,(request,rootSha)=>inspectManagedFiles(request,rootSha,submission,paths));
+    return synchronizeFiles(options,async(request,readTree,rootSha,{branch,sha})=>{
+        const {files,metadata}=await inspectManagedFiles(request,readTree,rootSha,submission,paths);
+        if(!files.length || !options.readmeIndex){
+            return {files};
+        }
+        const {allowInitialize,verifiedHead}=options.readmeIndex;
+        const reuseEntries=verifiedHead?.branch===branch && verifiedHead.sha===sha;
+        const {file,...indexResult}=await planIndexUpdate(request,readTree,rootSha,paths.folder,metadata,allowInitialize===true,reuseEntries);
+        return {files:file?[...files,file]:files,...indexResult};
+    });
 }
 
 async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2Git solution",
@@ -261,7 +354,14 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
         throw invalidResponse();
     }
     const baseTreeSha=objectId(previousCommit.tree?.sha,previousSha.length);
-    const files=await planFiles(request,baseTreeSha);
+    const trees=new Map();
+    const readTree=(sha)=>{
+        if(!trees.has(sha)){
+            trees.set(sha,getTree(request,sha));
+        }
+        return trees.get(sha);
+    };
+    const {files,...indexResult}=await planFiles(request,readTree,baseTreeSha,{branch,sha:previousSha});
     if(files.length===0){
         return {state:"unchanged"};
     }
@@ -285,7 +385,7 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
         throw invalidResponse();
     }
 
-    await recordReferenceUpdate({branch,previousSha,commitSha});
+    await recordReferenceUpdate({branch,previousSha,commitSha,...indexResult});
     const {data:currentRepository}=await request("");
     if(currentRepository?.id!==repository.id){
         throw new GitHubSyncError("repositoryChanged","The GitHub repository changed during synchronization. Refresh repositories before trying again.");
@@ -324,7 +424,7 @@ async function synchronizeFiles({accessToken,repository,commitMessage="Add Leet2
         }
         throw error;
     }
-    return synced(repository,commitSha);
+    return {...synced(repository,commitSha),...indexResult};
 }
 
 export async function verifyReferenceUpdate({accessToken,repository,pending}){

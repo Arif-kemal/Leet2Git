@@ -19,6 +19,9 @@ const repositoryPreview=document.getElementById("github-repository-preview");
 const createRepositoryButton=document.getElementById("github-create-repository");
 const repositoryCreationStatus=document.getElementById("github-repository-creation-status");
 const createdRepositoryLink=document.getElementById("github-created-repository");
+const readmeIndexSection=document.getElementById("github-readme-index");
+const readmeIndexButton=document.getElementById("github-toggle-readme-index");
+const readmeIndexStatus=document.getElementById("github-readme-index-status");
 const sampleSyncSection=document.getElementById("github-sample-sync");
 const sampleSyncDestination=document.getElementById("github-sample-destination");
 const sampleSubmissionSelect=document.getElementById("github-sample-submission");
@@ -32,6 +35,8 @@ let connectedUsername;
 let repositoryAccountId;
 let activeRepositoryId;
 let creatingRepository=false;
+let readmeIndexEnabled=false;
+let savingReadmeIndex=false;
 let sampleRepository;
 let synchronizingSample=false;
 let checkConnectionAfterWrite=false;
@@ -40,6 +45,8 @@ let refreshBeforeCreate=false;
 function resetRepositoryOptions(){
     activeRepositoryId=undefined;
     sampleRepository=undefined;
+    readmeIndexSection.hidden=true;
+    readmeIndexStatus.textContent="";
     sampleSyncSection.hidden=true;
     selectedRepositoryNotice.hidden=true;
     repositoryAccessHint.hidden=true;
@@ -55,16 +62,49 @@ function updateSelectRepositoryButton(){
 }
 
 function updateRepositoryControls(busy){
-    busy ||= synchronizingSample;
+    busy ||= synchronizingSample || savingReadmeIndex;
     repositorySelect.disabled=busy || repositoryPicker.hidden;
     updateSelectRepositoryButton();
     refreshRepositoriesButton.disabled=busy;
     createRepositoryButton.disabled=busy || !repositoryAccountId || refreshBeforeCreate;
+    readmeIndexButton.disabled=busy || !activeRepositoryId;
     sampleSubmissionSelect.disabled=busy || !sampleRepository;
     sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
-    disconnectButton.disabled=creatingRepository || synchronizingSample;
+    disconnectButton.disabled=creatingRepository || synchronizingSample || savingReadmeIndex;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
+}
+
+function showReadmeIndexSetting(enabled){
+    readmeIndexEnabled=enabled;
+    readmeIndexButton.textContent=enabled?"Disable README indexing":"Enable README indexing";
+}
+
+async function toggleReadmeIndex(){
+    if(readmeIndexButton.disabled){
+        return;
+    }
+    savingReadmeIndex=true;
+    updateRepositoryControls(true);
+    readmeIndexStatus.textContent="Saving README indexing setting…";
+    let result;
+    try{
+        result=await chrome.runtime.sendMessage({type:"github.setReadmeIndex",accountId:repositoryAccountId,
+            repositoryId:activeRepositoryId,enabled:!readmeIndexEnabled});
+    }catch{
+        //the setting can be checked on the next repository refresh
+    }
+    if(typeof result?.readmeIndexEnabled==="boolean"){
+        showReadmeIndexSetting(result.readmeIndexEnabled);
+        readmeIndexStatus.textContent=readmeIndexEnabled?"Indexing will start with the next sync that changes files.":"README indexing disabled.";
+    }else{
+        readmeIndexStatus.textContent=result?.message??"Leet2Git could not confirm the setting. Refresh repositories and try again.";
+    }
+    savingReadmeIndex=false;
+    updateRepositoryControls(false);
+    if(checkConnectionAfterWrite){
+        updateConnection("github.status");
+    }
 }
 
 function updateRepositoryPreview(){
@@ -129,8 +169,9 @@ async function syncSample(){
     }
     if(result?.status==="synced"){
         const message=result.verifiedPrevious?"Previous synchronization verified. Click Sync sample solution to send the selected sample.":
-            "Sample solution synchronized successfully";
-        showSampleResult(message,result.commitSha);
+            "Sample solution synchronized successfully.";
+        const indexMessage=result.indexWarning??(result.indexUpdated?"README index updated.":"");
+        showSampleResult(indexMessage?`${message} ${indexMessage}`:message,result.commitSha);
     }else if(result?.status==="unchanged"){
         showSampleResult("Nothing to update");
     }else if(result?.status==="failed"){
@@ -145,11 +186,13 @@ async function syncSample(){
     }
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable,sampleSyncOptions}){
+function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
         selectedRepositoryNotice.hidden=false;
+        showReadmeIndexSetting(enabled===true);
+        readmeIndexSection.hidden=false;
     }else if(selectionUnavailable){
         selectedRepository.textContent="Your previously selected repository is unavailable.";
     }else{
@@ -313,6 +356,7 @@ selectRepositoryButton.addEventListener("click",()=>updateRepositories({
     accountId:repositoryAccountId
 }));
 repositoryName.addEventListener("input",updateRepositoryPreview);
+readmeIndexButton.addEventListener("click",toggleReadmeIndex);
 sampleSubmissionSelect.addEventListener("change",()=>showSampleResult("Ready to sync"));
 sampleSyncButton.addEventListener("click",syncSample);
 createRepositoryForm.addEventListener("submit",(event)=>{
@@ -329,7 +373,7 @@ createRepositoryForm.addEventListener("submit",(event)=>{
 chrome.runtime.onMessage.addListener((message,sender)=>{
     if(message==="github.statusChanged" && sender.id===chrome.runtime.id &&
         sender.url===chrome.runtime.getURL("src/background/service-worker.js")){
-        if(creatingRepository || synchronizingSample){
+        if(creatingRepository || synchronizingSample || savingReadmeIndex){
             //let the write report its result before checking the connection again
             checkConnectionAfterWrite=true;
         }else{

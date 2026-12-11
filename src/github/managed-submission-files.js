@@ -95,9 +95,12 @@ function checkLanguageRecords(languages,problemSlug){
 }
 
 export async function parseManagedMetadata(content,submission){
-    const problem=problemIdentity(normalizeProblem(submission));
     try{
-        const {languages}=JSON.parse(content);
+        const {problem:storedProblem,languages}=JSON.parse(content);
+        const problem=problemIdentity(normalizeProblem(submission??{
+            problemId:storedProblem.id,problemTitle:storedProblem.title,problemSlug:storedProblem.slug,
+            difficulty:storedProblem.difficulty,problemUrl:storedProblem.url
+        }));
         checkLanguageRecords(languages,problem.slug);
         const readmeHash=await hashManagedContent(readmeContent(problem,languages));
         const metadata=makeMetadata(problem,languages,readmeHash);
@@ -155,5 +158,5 @@ export async function planManagedSubmission(input,previous){
     }
     const metadata=makeMetadata(problem,nextLanguages,readmeHash);
     files.push({path:metadataPath,content:metadataContent(metadata)});
-    return {changed:true,files};
+    return {changed:true,files,metadata};
 }
