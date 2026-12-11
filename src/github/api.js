@@ -1,6 +1,19 @@
 export const githubApiUrl="https://api.github.com";
 const githubApiVersion="2026-03-10";
 
+export async function classifyRateLimit(response,data){
+    const {status,headers}=response;
+    if(status===429 || (status===403 && (headers.get("X-RateLimit-Remaining")==="0" || headers.has("Retry-After")))){
+        return {rateLimited:true};
+    }
+    if(status===403){
+        const body=data===undefined?await response.json():data;
+        if(typeof body?.message==="string" && /\brate limit\b/i.test(body.message)){
+            return {rateLimited:true};
+        }
+    }
+}
+
 export async function githubRequest(path,{method="GET",headers,body,cache,signal,redirect,includeHeaders=false,classifyError}={}){
     if(typeof path!=="string" || !/^\/(?![\\/])/.test(path) || /[\t\r\n]/.test(path)){
         throw new TypeError("GitHub API path must start with a single slash.");

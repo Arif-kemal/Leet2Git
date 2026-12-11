@@ -28,6 +28,7 @@
         <details id="github-create-repository-options">
           <summary>Create a new repository</summary>
           <form id="github-create-repository-form">
+            <p id="github-selected-repository-notice" hidden>You already have a selected repository. You can keep using it or create a new one.</p>
             <label for="github-repository-name">Repository name</label>
             <input id="github-repository-name" type="text" value="Leet2Git" maxlength="100" required autocomplete="off" spellcheck="false">
             <label for="github-repository-visibility">Visibility</label>
@@ -40,6 +41,15 @@
             <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
           </form>
         </details>
+        <section id="github-sample-sync" aria-labelledby="github-sample-heading" hidden>
+          <h2 id="github-sample-heading">Development only</h2>
+          <p id="github-sample-destination"></p>
+          <div role="status">
+            <p id="github-sample-status"></p>
+            <a id="github-sample-commit" target="_blank" rel="noopener noreferrer" hidden>View commit on GitHub</a>
+          </div>
+          <button id="github-sync-sample" type="button" aria-describedby="github-sample-destination" disabled>Sync sample solution</button>
+        </section>
       </section>
       <div role="status">
         <p id="github-repository-creation-status"></p>

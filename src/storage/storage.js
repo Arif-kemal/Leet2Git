@@ -31,3 +31,17 @@ export async function readSelectedRepository(accountId){
 export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch}){
     return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch}});
 }
+
+export async function readPendingReferenceUpdate(repositoryId){
+    const key=`githubSampleReferenceUpdate:${repositoryId}`;
+    const stored=await chrome.storage.local.get(key);
+    return stored[key];
+}
+
+export function savePendingReferenceUpdate(repositoryId,{branch,previousSha,commitSha}){
+    return chrome.storage.local.set({[`githubSampleReferenceUpdate:${repositoryId}`]:{branch,previousSha,commitSha}});
+}
+
+export function clearPendingReferenceUpdate(repositoryId){
+    return chrome.storage.local.remove(`githubSampleReferenceUpdate:${repositoryId}`);
+}

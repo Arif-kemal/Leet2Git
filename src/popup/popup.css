@@ -52,16 +52,17 @@ select:disabled {
 
 #github-selected-repository,
 #github-repository-preview,
-#github-created-repository {
+#github-created-repository,
+#github-sample-destination {
   overflow-wrap: anywhere;
 }
 
 #github-repository-status:not(:empty),
 #github-repository-access-hint:not([hidden]),
 #github-repository-picker:not([hidden]),
-#github-repositories a,
+#github-repositories a:not([hidden]),
 #github-create-repository-form label,
-#github-create-repository-form p,
+#github-create-repository-form p:not([hidden]),
 #github-repository-creation-status:not(:empty),
 #github-created-repository:not([hidden]) {
   display: block;
@@ -75,8 +76,14 @@ select {
   margin-top: 0.25rem;
 }
 
-#github-create-repository-options {
+#github-create-repository-options,
+#github-sample-sync {
   margin-top: 0.75rem;
+}
+
+#github-sample-heading {
+  margin: 0;
+  font-size: inherit;
 }
 
 summary {

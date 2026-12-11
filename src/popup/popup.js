@@ -12,12 +12,18 @@ const selectRepositoryButton=document.getElementById("github-select-repository")
 const refreshRepositoriesButton=document.getElementById("github-refresh-repositories");
 const createRepositoryOptions=document.getElementById("github-create-repository-options");
 const createRepositoryForm=document.getElementById("github-create-repository-form");
+const selectedRepositoryNotice=document.getElementById("github-selected-repository-notice");
 const repositoryName=document.getElementById("github-repository-name");
 const repositoryVisibility=document.getElementById("github-repository-visibility");
 const repositoryPreview=document.getElementById("github-repository-preview");
 const createRepositoryButton=document.getElementById("github-create-repository");
 const repositoryCreationStatus=document.getElementById("github-repository-creation-status");
 const createdRepositoryLink=document.getElementById("github-created-repository");
+const sampleSyncSection=document.getElementById("github-sample-sync");
+const sampleSyncDestination=document.getElementById("github-sample-destination");
+const sampleSyncStatus=document.getElementById("github-sample-status");
+const sampleSyncButton=document.getElementById("github-sync-sample");
+const sampleCommitLink=document.getElementById("github-sample-commit");
 let connectAction="github.connect";
 let latestRequest=0;
 let latestRepositoryRequest=0;
@@ -25,11 +31,16 @@ let connectedUsername;
 let repositoryAccountId;
 let activeRepositoryId;
 let creatingRepository=false;
-let checkConnectionAfterCreation=false;
+let sampleRepository;
+let synchronizingSample=false;
+let checkConnectionAfterWrite=false;
 let refreshBeforeCreate=false;
 
 function resetRepositoryOptions(){
     activeRepositoryId=undefined;
+    sampleRepository=undefined;
+    sampleSyncSection.hidden=true;
+    selectedRepositoryNotice.hidden=true;
     repositoryAccessHint.hidden=true;
     repositoryPicker.hidden=true;
     selectRepositoryButton.hidden=true;
@@ -42,11 +53,13 @@ function updateSelectRepositoryButton(){
 }
 
 function updateRepositoryControls(busy){
+    busy ||= synchronizingSample;
     repositorySelect.disabled=busy || repositoryPicker.hidden;
     updateSelectRepositoryButton();
     refreshRepositoriesButton.disabled=busy;
     createRepositoryButton.disabled=busy || !repositoryAccountId || refreshBeforeCreate;
-    disconnectButton.disabled=creatingRepository;
+    sampleSyncButton.disabled=busy || !sampleRepository;
+    disconnectButton.disabled=creatingRepository || synchronizingSample;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
 }
@@ -84,14 +97,63 @@ function showCreationResult(result){
     }
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable}){
+function showSampleResult(message,commitSha){
+    sampleSyncStatus.textContent=message;
+    sampleCommitLink.hidden=true;
+    sampleCommitLink.removeAttribute("href");
+    if(sampleRepository && typeof commitSha==="string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commitSha)){
+        const {owner,name}=sampleRepository;
+        sampleCommitLink.href=`https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commit/${commitSha}`;
+        sampleCommitLink.hidden=false;
+    }
+}
+
+async function syncSample(){
+    if(sampleSyncButton.disabled){
+        return;
+    }
+    synchronizingSample=true;
+    updateRepositoryControls(true);
+    showSampleResult("Synchronizing…");
+    let result;
+    try{
+        result=await chrome.runtime.sendMessage({
+            type:"github.syncSample",accountId:repositoryAccountId,repositoryId:sampleRepository.id
+        });
+    }catch{
+        //a lost response can leave the synchronization result uncertain
+    }
+    if(result?.status==="synced"){
+        showSampleResult("Sample solution synchronized successfully",result.commitSha);
+    }else if(result?.status==="unchanged"){
+        showSampleResult("Nothing to update");
+    }else if(result?.status==="failed"){
+        showSampleResult(result.message?`Synchronization failed. ${result.message}`:"Synchronization failed");
+    }else{
+        showSampleResult(result?.message??"Synchronization result is uncertain. The next attempt will check GitHub before writing.");
+    }
+    synchronizingSample=false;
+    updateRepositoryControls(false);
+    if(checkConnectionAfterWrite){
+        updateConnection("github.status");
+    }
+}
+
+function showRepositoryOptions({repositories,selected,selectionUnavailable,sampleSyncAvailable}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
+        selectedRepositoryNotice.hidden=false;
     }else if(selectionUnavailable){
         selectedRepository.textContent="Your previously selected repository is unavailable.";
     }else{
         selectedRepository.textContent="No repository selected.";
+    }
+    if(sampleSyncAvailable===true && selected){
+        sampleRepository=selected;
+        sampleSyncDestination.textContent=`Sync to ${selected.owner}/${selected.name}`;
+        showSampleResult("Ready to sync");
+        sampleSyncSection.hidden=false;
     }
     if(repositories.length===0){
         repositoryAccessHint.hidden=false;
@@ -166,7 +228,7 @@ async function updateRepositories(message){
         showCreationResult(result);
     }
     updateRepositoryControls(false);
-    if(checkConnectionAfterCreation){
+    if(checkConnectionAfterWrite){
         updateConnection("github.status");
     }
 }
@@ -209,7 +271,7 @@ async function updateConnection(action){
     const request=++latestRequest;
     latestRepositoryRequest++;
     creatingRepository=false;
-    checkConnectionAfterCreation=false;
+    checkConnectionAfterWrite=false;
     repositorySection.hidden=true;
     resetRepositoryOptions();
     updateRepositoryControls(true);
@@ -239,6 +301,7 @@ selectRepositoryButton.addEventListener("click",()=>updateRepositories({
     accountId:repositoryAccountId
 }));
 repositoryName.addEventListener("input",updateRepositoryPreview);
+sampleSyncButton.addEventListener("click",syncSample);
 createRepositoryForm.addEventListener("submit",(event)=>{
     event.preventDefault();
     if(!createRepositoryButton.disabled){
@@ -253,9 +316,9 @@ createRepositoryForm.addEventListener("submit",(event)=>{
 chrome.runtime.onMessage.addListener((message,sender)=>{
     if(message==="github.statusChanged" && sender.id===chrome.runtime.id &&
         sender.url===chrome.runtime.getURL("src/background/service-worker.js")){
-        if(creatingRepository){
-            //let the creation response report a created repository before checking the connection again
-            checkConnectionAfterCreation=true;
+        if(creatingRepository || synchronizingSample){
+            //let the write report its result before checking the connection again
+            checkConnectionAfterWrite=true;
         }else{
             updateConnection("github.status");
         }

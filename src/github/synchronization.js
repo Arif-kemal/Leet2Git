@@ -1,0 +1,261 @@
+import {classifyRateLimit,githubRequest} from "./api.js";
+import {generateSubmissionFiles} from "./submission-files.js";
+
+export class GitHubSyncError extends Error{
+    constructor(code,message){
+        super(message);
+        this.code=code;
+    }
+}
+
+function invalidResponse(){
+    return new GitHubSyncError("invalidResponse","GitHub returned an invalid synchronization response.");
+}
+
+function objectId(value,length){
+    //git names SHA-1 and SHA-256 objects with full hexadecimal IDs
+    if(typeof value!=="string" || ![40,64].includes(value.length) || /[^0-9a-f]/i.test(value) ||
+        (length!==undefined && value.length!==length)){
+        throw new GitHubSyncError("unsupportedObjectId","GitHub returned an unsupported or inconsistent Git object ID.");
+    }
+    return value.toLowerCase();
+}
+
+function branchSegments(branch){
+    if(typeof branch!=="string" || !branch.isWellFormed() || branch==="@" || branch.includes("..") ||
+        branch.includes("@{") || branch.endsWith(".") || /[\x00-\x20\x7f~^:?*\[\\]/.test(branch) ||
+        branch.split("/").some((part)=>!part || part.startsWith(".") || part.endsWith(".lock"))){
+        throw new GitHubSyncError("invalidResponse","GitHub returned an invalid branch name.");
+    }
+    return branch.split("/").map(encodeURIComponent).join("/");
+}
+
+async function classifySyncError(response){
+    const {status}=response;
+    const data=[403,409,422].includes(status)?await response.json().catch(()=>null):undefined;
+    const rateLimit=await classifyRateLimit(response,data);
+    if(rateLimit){
+        return rateLimit;
+    }
+    if(data){
+        const details=Array.isArray(data?.errors)?data.errors.map((error)=>error?.message):[];
+        const message=[data?.message,...details].filter((text)=>typeof text==="string").join(" ");
+        if(/protected branch|branch protection|repository rule violations?|\bGH006\b|\bGH013\b/i.test(message)){
+            return {code:"branchProtected"};
+        }
+        if(/not a fast[ -]forward|non[ -]fast[ -]forward/i.test(message)){
+            return {code:"branchChanged"};
+        }
+    }
+}
+
+function repositoryRequest(accessToken,repository){
+    const {id,owner,name}=repository;
+    if(!Number.isSafeInteger(id) || id<=0 || typeof owner!=="string" || !owner || /[^a-z0-9_-]/i.test(owner) || typeof name!=="string" ||
+        !name || /[^a-z0-9._-]/i.test(name) || name==="." || name===".."){
+        throw new GitHubSyncError("invalidResponse","GitHub returned an invalid repository destination.");
+    }
+    return (path,method="GET",body)=>githubRequest(`/repos/${owner}/${name}${path}`,{
+        method,body:body===undefined?undefined:JSON.stringify(body),
+        headers:{Authorization:`Bearer ${accessToken}`,"Content-Type":"application/json"},
+        cache:"no-store",signal:AbortSignal.timeout(20000),redirect:"error",includeHeaders:true,
+        classifyError:classifySyncError
+    });
+}
+
+function referenceSha(data,branch,length){
+    if(data?.ref!==`refs/heads/${branch}` || data.object?.type!=="commit"){
+        throw invalidResponse();
+    }
+    return objectId(data.object.sha,length);
+}
+
+async function getReferenceSha(request,branch,length){
+    const {data}=await request(`/git/ref/heads/${branchSegments(branch)}`);
+    return referenceSha(data,branch,length);
+}
+
+async function getTree(request,sha){
+    const {data}=await request(`/git/trees/${sha}`);
+    if(objectId(data?.sha,sha.length)!==sha || !Array.isArray(data.tree) || data.tree.some((entry)=>
+        typeof entry?.path!=="string" || !entry.path || entry.path.includes("/"))){
+        throw invalidResponse();
+    }
+    if(data.truncated!==false){
+        throw new GitHubSyncError("incompleteTree","GitHub did not return a complete tree. The target paths could not be checked.");
+    }
+    return data.tree;
+}
+
+function fileConflict(){
+    return new GitHubSyncError("fileConflict","A target path conflicts with existing files. The repository was not updated.");
+}
+
+function findEntry(tree,name){
+    const matches=tree.filter((entry)=>entry.path.replace(/[ .]+$/,"").toLowerCase()===name.toLowerCase());
+    if(matches.length>1 || (matches.length===1 && matches[0].path!==name)){
+        throw fileConflict();
+    }
+    return matches[0];
+}
+
+async function blobId(content,length){
+    const encoder=new TextEncoder();
+    const bytes=encoder.encode(content);
+    const header=encoder.encode(`blob ${bytes.length}\0`);
+    const input=new Uint8Array(header.length+bytes.length);
+    input.set(header);
+    input.set(bytes,header.length);
+    const hash=await crypto.subtle.digest(length===40?"SHA-1":"SHA-256",input);
+    return Array.from(new Uint8Array(hash),(byte)=>byte.toString(16).padStart(2,"0")).join("");
+}
+
+async function inspectFiles(request,rootSha,files){
+    const directories=files[0].path.split("/").slice(0,-1);
+    let tree=await getTree(request,rootSha);
+    //walk just the relevant directories without scanning the whole repository
+    for(const directory of directories){
+        const entry=findEntry(tree,directory);
+        if(!entry){
+            return false;
+        }
+        if(entry.type!=="tree" || entry.mode!=="040000"){
+            throw fileConflict();
+        }
+        tree=await getTree(request,objectId(entry.sha,rootSha.length));
+    }
+    const entries=files.map(({path})=>findEntry(tree,path.split("/").at(-1)));
+    if(entries.every((entry)=>!entry)){
+        return false;
+    }
+    for(const [index,entry] of entries.entries()){
+        if(entry?.type!=="blob" || !["100644","100755"].includes(entry.mode) ||
+            objectId(entry.sha,rootSha.length)!==await blobId(files[index].content,rootSha.length)){
+            throw fileConflict();
+        }
+    }
+    return true;
+}
+
+function synced(repository,commitSha){
+    return {state:"synced",commitSha,commitUrl:`https://github.com/${repository.owner}/${repository.name}/commit/${commitSha}`};
+}
+
+function branchChanged(){
+    return new GitHubSyncError("branchChanged","The remote branch changed during synchronization. Try again from the latest version.");
+}
+
+function branchProtected(){
+    return new GitHubSyncError("branchProtected","GitHub protects this branch. Direct synchronization is unavailable.");
+}
+
+export async function synchronizeSubmission({accessToken,repository,submission,commitMessage="Add Leet2Git solution",
+    beforeWrite=()=>{},recordReferenceUpdate=()=>{}}){
+    const files=generateSubmissionFiles(submission);
+    const {defaultBranch:branch}=repository;
+    const refPath=`/git/refs/heads/${branchSegments(branch)}`;
+    const request=repositoryRequest(accessToken,repository);
+    let previousSha;
+    try{
+        previousSha=await getReferenceSha(request,branch);
+    }catch(error){
+        if(error.status===409){
+            throw new GitHubSyncError("initialCommitRequired","The repository needs an initial commit before synchronization.");
+        }
+        throw error;
+    }
+
+    const {data:previousCommit}=await request(`/git/commits/${previousSha}`);
+    if(objectId(previousCommit?.sha,previousSha.length)!==previousSha){
+        throw invalidResponse();
+    }
+    const baseTreeSha=objectId(previousCommit.tree?.sha,previousSha.length);
+    if(await inspectFiles(request,baseTreeSha,files)){
+        return {state:"unchanged"};
+    }
+
+    await beforeWrite();
+    //build on the current tree to preserve unrelated files and learning notes
+    const newTree=await request("/git/trees","POST",{
+        base_tree:baseTreeSha,tree:files.map((file)=>({...file,mode:"100644",type:"blob"}))
+    });
+    const treeSha=objectId(newTree.data?.sha,previousSha.length);
+    if(newTree.status!==201 || treeSha===baseTreeSha){
+        throw invalidResponse();
+    }
+
+    await beforeWrite();
+    const commit=await request("/git/commits","POST",{message:commitMessage,tree:treeSha,parents:[previousSha]});
+    const commitSha=objectId(commit.data?.sha,previousSha.length);
+    if(commit.status!==201 || commitSha===previousSha || objectId(commit.data.tree?.sha,previousSha.length)!==treeSha ||
+        !Array.isArray(commit.data.parents) || commit.data.parents.length!==1 ||
+        objectId(commit.data.parents[0]?.sha,previousSha.length)!==previousSha){
+        throw invalidResponse();
+    }
+
+    await recordReferenceUpdate({branch,previousSha,commitSha});
+    const {data:currentRepository}=await request("");
+    if(currentRepository?.id!==repository.id){
+        throw new GitHubSyncError("repositoryChanged","The GitHub repository changed during synchronization. Refresh repositories before trying again.");
+    }
+    if(currentRepository.default_branch!==branch){
+        throw branchChanged();
+    }
+    //ref updates have no expected-old-SHA field, so check the head again just before the fast-forward request
+    const {data:currentBranch}=await request(`/branches/${encodeURIComponent(branch)}`);
+    if(currentBranch?.name!==branch || typeof currentBranch.protected!=="boolean"){
+        throw invalidResponse();
+    }
+    if(objectId(currentBranch.commit?.sha,previousSha.length)!==previousSha){
+        throw branchChanged();
+    }
+    if(currentBranch.protected){
+        throw branchProtected();
+    }
+    await beforeWrite();
+    try{
+        const updated=await request(refPath,"PATCH",{sha:commitSha,force:false});
+        if(updated.status!==200 || referenceSha(updated.data,branch,previousSha.length)!==commitSha){
+            throw invalidResponse();
+        }
+    }catch(error){
+        if(error.status===undefined || error.status===408 || error.status>=500){
+            const uncertain=new GitHubSyncError("referenceUpdateUncertain","GitHub could not confirm the branch update. Verify it before trying again.");
+            uncertain.outcomeUnknown=true;
+            throw uncertain;
+        }
+        if(error.code==="branchProtected"){
+            throw branchProtected();
+        }
+        if(error.code==="branchChanged" || error.status===409){
+            throw branchChanged();
+        }
+        throw error;
+    }
+    return synced(repository,commitSha);
+}
+
+export async function verifyReferenceUpdate({accessToken,repository,pending}){
+    const request=repositoryRequest(accessToken,repository);
+    const {branch}=pending;
+    const previousSha=objectId(pending.previousSha);
+    const commitSha=objectId(pending.commitSha,previousSha.length);
+    const headSha=await getReferenceSha(request,branch,previousSha.length);
+    if(headSha===commitSha){
+        return synced(repository,commitSha);
+    }
+    if(headSha===previousSha){
+        return {state:"notApplied"};
+    }
+    const {data}=await request(`/compare/${commitSha}...${headSha}?per_page=1`);
+    if(objectId(data?.base_commit?.sha,commitSha.length)!==commitSha){
+        throw invalidResponse();
+    }
+    if(data.status==="ahead" && objectId(data.merge_base_commit?.sha,commitSha.length)===commitSha){
+        return synced(repository,commitSha);
+    }
+    if(data.status==="behind" || data.status==="diverged"){
+        return {state:"notApplied"};
+    }
+    throw invalidResponse();
+}

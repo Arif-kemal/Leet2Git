@@ -17,4 +17,5 @@ Future synchronization work follows the existing submission rules, caching and p
 
 ## Release checklist
 
+- Remove the development sample fixture and its service worker import, the sample action, recovery storage, and popup control before packaging a production release.
 - After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).

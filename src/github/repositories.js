@@ -1,4 +1,4 @@
-import {githubApiUrl,githubRequest} from "./api.js";
+import {classifyRateLimit,githubApiUrl,githubRequest} from "./api.js";
 
 function isRepositoryName(name){
     return typeof name==="string" && name.length>0 && name.length<=100 && !/[^a-z0-9._-]/i.test(name) &&
@@ -15,23 +15,18 @@ export function validateRepositoryCreation(name,visibility){
 }
 
 async function classifyCreationError(response){
-    const {status,headers}=response;
-    if(status===429 || (status===403 && (headers.get("X-RateLimit-Remaining")==="0" || headers.has("Retry-After")))){
-        return {rateLimited:true};
-    }
+    const {status}=response;
     if(status===409){
         return {nameConflict:true};
     }
-    if(status===403 || status===422){
+    if(status===422){
         const data=await response.json();
-        if(status===403 && typeof data?.message==="string" && /\brate limit\b/i.test(data.message)){
-            return {rateLimited:true};
-        }
-        if(status===422 && Array.isArray(data?.errors) && data.errors.some((error)=>error?.field==="name" &&
+        if(Array.isArray(data?.errors) && data.errors.some((error)=>error?.field==="name" &&
             (error.code==="already_exists" || (typeof error.message==="string" && /\balready exists\b/i.test(error.message))))){
             return {nameConflict:true};
         }
     }
+    return classifyRateLimit(response);
 }
 
 export async function createRepository(accessToken,name,visibility){
@@ -139,7 +134,8 @@ export async function listWritableRepositories(accessToken){
         headers:{Authorization:`Bearer ${accessToken}`},
         cache:"no-store",
         signal:AbortSignal.timeout(20000),
-        includeHeaders:true
+        includeHeaders:true,
+        classifyError:classifyRateLimit
     };
     const installationIds=new Set();
     for await(const page of repositoryPages("/user/installations","installations",options)){

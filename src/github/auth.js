@@ -1,4 +1,4 @@
-import {githubRequest} from "./api.js";
+import {classifyRateLimit,githubRequest} from "./api.js";
 import {authBackendUrl,authorizationLifetime,createPkceChallenge,isAuthorizationCode,isClientId,isGitHubUserToken,randomOAuthValue} from "./oauth.js";
 
 export class GitHubAuthError extends Error{}
@@ -72,7 +72,8 @@ export async function getGitHubUser(accessToken){
     const user=await githubRequest("/user",{
         headers:{Authorization:`Bearer ${accessToken}`},
         cache:"no-store",
-        signal:AbortSignal.timeout(8000)
+        signal:AbortSignal.timeout(8000),
+        classifyError:classifyRateLimit
     });
     if(!isGitHubUser(user)){
         throw new GitHubAuthError("GitHub returned an invalid account. Try connecting again.");

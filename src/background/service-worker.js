@@ -1,18 +1,23 @@
+import {sampleSubmission} from "../../dev/sample-submission.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {isGitHubUserToken} from "../github/oauth.js";
 import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
+import {GitHubSyncError,synchronizeSubmission,verifyReferenceUpdate} from "../github/synchronization.js";
 import {
-    clearGitHubSession,readGitHubSession,readSelectedRepository,restrictRepositoryStorage,
-    restrictSessionStorage,saveGitHubSession,saveSelectedRepository
+    clearGitHubSession,clearPendingReferenceUpdate,readGitHubSession,readPendingReferenceUpdate,readSelectedRepository,
+    restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,savePendingReferenceUpdate,saveSelectedRepository
 } from "../storage/storage.js";
 
 const repositoryActions=["github.repositories","github.refreshRepositories","github.selectRepository","github.createRepository"];
-const creationAccountChanged="Your GitHub account changed. Reopen the popup and refresh repositories.";
+const accountChanged="Your GitHub account changed. Reopen the popup and refresh repositories.";
 const creationOutcomeUnknown="The repository may already exist. Refresh repositories and check GitHub before trying to create it again.";
+const sampleRepository="Arif-kemal/Leet2Git-Creation-Test";
+const syncSelectionChanged="The selected repository changed. Refresh repositories and select the test repository again.";
 let storageReady;
 let repositoryStorageReady;
 let currentAction;
 let creationPending=false;
+let sampleSyncPending=false;
 let verifiedAt;
 let lastError;
 let repositoryCache;
@@ -31,7 +36,7 @@ async function forgetSession(){
     repositoryCache=undefined;
 }
 
-async function checkCreationSession(session){
+async function isCurrentSession(session){
     const current=await readGitHubSession();
     if(current?.user?.id!==session.user.id || current.accessToken!==session.accessToken ||
         current.expiresAt!==session.expiresAt){
@@ -59,8 +64,8 @@ async function verifySession(session,creating=false){
             return {state:"error",canDisconnect:true,message:"GitHub could not verify your session. Try again."};
         }
     }
-    if(creating && !await checkCreationSession(session)){
-        return {state:"error",canDisconnect:true,message:creationAccountChanged};
+    if(creating && !await isCurrentSession(session)){
+        return {state:"error",canDisconnect:true,message:accountChanged};
     }
     if(user?.id!==session.user.id || session.expiresAt<=Date.now()){
         await forgetSession();
@@ -79,6 +84,14 @@ async function prepareSessionStorage(){
         throw error;
     });
     await storageReady;
+}
+
+async function prepareRepositoryStorage(){
+    repositoryStorageReady??=restrictRepositoryStorage().catch((error)=>{
+        repositoryStorageReady=undefined;
+        throw error;
+    });
+    await repositoryStorageReady;
 }
 
 async function readValidSession(allowReconnect=false){
@@ -145,8 +158,8 @@ function creationError(error){
 }
 
 async function createForSession(session,{name,visibility}){
-    if(!await checkCreationSession(session)){
-        return {message:creationAccountChanged};
+    if(!await isCurrentSession(session)){
+        return {message:accountChanged};
     }
     try{
         const {ownerId,...created}=await createRepository(session.accessToken,name,visibility);
@@ -160,8 +173,8 @@ async function createForSession(session,{name,visibility}){
             repositoryCache=undefined;
             return {message:creationOutcomeUnknown,refreshRequired:true};
         }
-        if(!await checkCreationSession(session)){
-            return {message:creationAccountChanged};
+        if(!await isCurrentSession(session)){
+            return {message:accountChanged};
         }
         if(error.status===401){
             await forgetSession();
@@ -181,7 +194,7 @@ async function updateRepositories(operation){
     const selection=operation.selection;
     const creation=operation.creation;
     if(creation && creation.accountId!==accountId){
-        return {message:creationAccountChanged};
+        return {message:accountChanged};
     }
     if(selection && selection.accountId!==accountId){
         return {message:"Your GitHub account changed. Refresh repositories before making a selection."};
@@ -192,11 +205,7 @@ async function updateRepositories(operation){
     }
     operation.accountId=accountId;
 
-    repositoryStorageReady??=restrictRepositoryStorage().catch((error)=>{
-        repositoryStorageReady=undefined;
-        throw error;
-    });
-    await repositoryStorageReady;
+    await prepareRepositoryStorage();
     const saved=await readSelectedRepository(accountId);
     if(creation){
         const result=await createForSession(session,creation);
@@ -204,8 +213,8 @@ async function updateRepositories(operation){
             return result;
         }
         operation.created=result.created;
-        if(!await checkCreationSession(session)){
-            return {...result,message:creationAccountChanged};
+        if(!await isCurrentSession(session)){
+            return {...result,message:accountChanged};
         }
     }
 
@@ -213,8 +222,8 @@ async function updateRepositories(operation){
     try{
         repositories=await loadRepositories(session,operation);
     }catch(error){
-        if(creation && !await checkCreationSession(session)){
-            return {created:operation.created,message:creationAccountChanged};
+        if(creation && !await isCurrentSession(session)){
+            return {created:operation.created,message:accountChanged};
         }
         if(error.status===401){
             await forgetSession();
@@ -222,8 +231,8 @@ async function updateRepositories(operation){
         }
         throw error;
     }
-    if(creation && !await checkCreationSession(session)){
-        return {created:operation.created,message:creationAccountChanged};
+    if(creation && !await isCurrentSession(session)){
+        return {created:operation.created,message:accountChanged};
     }
     if(session.expiresAt<=Date.now()){
         await forgetSession();
@@ -245,13 +254,137 @@ async function updateRepositories(operation){
         message="That repository is no longer available. Choose an available repository.";
     }
     const result={accountId,repositories,selected,selectionUnavailable:!!saved && !selected,message};
+    if(isSampleRepository(selected) && await sampleSyncEnabled()){
+        result.sampleSyncAvailable=true;
+    }
     return creation?{...result,created:operation.created}:result;
+}
+
+function isSampleRepository(repository){
+    return `${repository?.owner}/${repository?.name}`.toLowerCase()===sampleRepository.toLowerCase();
+}
+
+async function sampleSyncEnabled(){
+    const extension=await chrome.management?.getSelf().catch(()=>undefined);
+    return extension?.installType==="development";
+}
+
+function sampleSyncError(error){
+    if(error instanceof GitHubAuthError || error instanceof GitHubSyncError){
+        return error.message;
+    }
+    if(error.rateLimited){
+        return "GitHub rate limited synchronization. Try again later.";
+    }
+    if(error.status===401){
+        return "Your GitHub session is no longer valid. Connect again.";
+    }
+    if(error.status===403 || error.status===404){
+        return "GitHub denied repository access. Check your access and the GitHub App installation, then refresh repositories.";
+    }
+    if(error.status){
+        return `GitHub could not synchronize the sample solution (HTTP ${error.status}). Try again later.`;
+    }
+    return "Leet2Git could not synchronize the sample solution. Check your connection and try again.";
+}
+
+function showSyncConnectionError(error){
+    if(error instanceof GitHubAuthError){
+        lastError=error.message;
+        chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});
+    }
+    throw error;
+}
+
+async function syncSample({accountId,repositoryId}){
+    if(!await sampleSyncEnabled()){
+        return {status:"failed",message:"Sample synchronization is available in unpacked development installations only."};
+    }
+    await prepareSessionStorage();
+    const session=await readValidSession().catch(showSyncConnectionError);
+    if(!session){
+        throw new GitHubAuthError("Connect GitHub before synchronizing.");
+    }
+    if(session.user.id!==accountId){
+        throw new GitHubAuthError(accountChanged);
+    }
+    await prepareRepositoryStorage();
+    const selected=await readSelectedRepository(accountId);
+    if(selected?.id!==repositoryId || !isSampleRepository(selected)){
+        return {status:"failed",message:`Select ${sampleRepository} before synchronizing the sample solution.`};
+    }
+
+    const {accessToken}=session;
+    let recovering=false;
+    let recorded=false;
+    async function checkDestination(){
+        const current=await readSelectedRepository(accountId);
+        if(current?.id!==repositoryId || !isSampleRepository(current)){
+            throw new GitHubAuthError(syncSelectionChanged);
+        }
+        if(!await isCurrentSession(session).catch(showSyncConnectionError)){
+            throw new GitHubAuthError(accountChanged);
+        }
+    }
+    try{
+        const pending=await readPendingReferenceUpdate(repositoryId);
+        recovering=pending!==undefined;
+        const user=await getGitHubUser(accessToken);
+        if(user.id!==accountId){
+            throw new GitHubAuthError(accountChanged);
+        }
+        const repositories=await listWritableRepositories(accessToken);
+        const repository=repositories.find(({id})=>id===repositoryId);
+        await checkDestination();
+        if(!isSampleRepository(repository)){
+            repositoryCache=undefined;
+            throw new GitHubAuthError("GitHub App write access to the selected test repository is unavailable. Check installation access and refresh repositories.");
+        }
+
+        if(recovering){
+            const previous=await verifyReferenceUpdate({accessToken,repository,pending});
+            await checkDestination();
+            await clearPendingReferenceUpdate(repositoryId);
+            return previous.state==="synced"?{status:"synced",commitSha:previous.commitSha}:
+                {status:"failed",message:"The previous commit is absent from the branch. Click Sync sample solution to try again."};
+        }
+        const result=await synchronizeSubmission({
+            accessToken,repository,submission:sampleSubmission,commitMessage:"Add sample Two Sum solution",
+            beforeWrite:checkDestination,
+            recordReferenceUpdate:async(pending)=>{
+                //save the expected commit before the branch update can leave this browser
+                await savePendingReferenceUpdate(repositoryId,pending);
+                recorded=true;
+            }
+        });
+        if(recorded){
+            await clearPendingReferenceUpdate(repositoryId).catch(()=>{});
+        }
+        return result.state==="synced"?{status:"synced",commitSha:result.commitSha}:{status:"unchanged"};
+    }catch(error){
+        if(recorded && !error.outcomeUnknown){
+            await clearPendingReferenceUpdate(repositoryId).catch(()=>{});
+        }
+        if(error.status===401 && await isCurrentSession(session).catch(showSyncConnectionError)){
+            await forgetSession();
+            lastError=sampleSyncError(error);
+            chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});
+        }
+        if(error.outcomeUnknown){
+            return {status:"uncertain",message:"GitHub may have updated the branch. Click Sync sample solution to check the previous attempt."};
+        }
+        if(recovering){
+            return {status:"uncertain",message:`The previous update is still unverified. ${sampleSyncError(error)}`};
+        }
+        return {status:"failed",message:sampleSyncError(error)};
+    }
 }
 
 function runAction(action,input){
     const selection=action==="github.selectRepository"?input:undefined;
     const creation=action==="github.createRepository"?input:undefined;
-    const repositoryAction=repositoryActions.includes(action);
+    const sampleSync=action==="github.syncSample";
+    const repositoryAction=sampleSync || repositoryActions.includes(action);
     if(currentAction){
         if(action==="github.status" && currentAction.name==="github.connect"){
             return Promise.resolve({state:"connecting"});
@@ -270,8 +403,11 @@ function runAction(action,input){
     }
 
     const operation={name:action,selection,creation,repositoryAction};
-    const work=repositoryAction?updateRepositories(operation):updateConnection(action);
+    const work=sampleSync?syncSample(input):repositoryAction?updateRepositories(operation):updateConnection(action);
     operation.result=work.catch((error)=>{
+        if(sampleSync){
+            return {status:"failed",message:sampleSyncError(error)};
+        }
         if(repositoryAction && !(error instanceof GitHubAuthError)){
             if(operation.created){
                 return {created:operation.created,accountId:operation.accountId,
@@ -312,6 +448,21 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         return;
     }
     const action=typeof message==="string"?message:message?.type;
+    if(action==="github.syncSample"){
+        const {accountId,repositoryId}=message;
+        if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0){
+            return;
+        }
+        if(sampleSyncPending){
+            sendResponse({status:"failed",message:"A sample synchronization is already in progress."});
+            return;
+        }
+        sampleSyncPending=true;
+        runAction(action,{accountId,repositoryId}).finally(()=>{
+            sampleSyncPending=false;
+        }).then(sendResponse);
+        return true;
+    }
     if(action==="github.createRepository"){
         const {accountId,name,visibility}=message;
         if(!Number.isSafeInteger(accountId) || accountId<=0){
