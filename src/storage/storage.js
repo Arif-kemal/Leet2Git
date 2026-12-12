@@ -1,4 +1,6 @@
 const githubSessionKey="githubSession";
+const githubRestorationKey="githubSessionRestoration";
+const githubRestorationAttemptKey="githubSessionRestorationAttempt";
 
 export function restrictSessionStorage(){
     return chrome.storage.session.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
@@ -6,11 +8,15 @@ export function restrictSessionStorage(){
 
 export async function readGitHubSession(){
     const stored=await chrome.storage.session.get(githubSessionKey);
-    return stored[githubSessionKey];
+    return stored[githubSessionKey]??undefined;
 }
 
-export function saveGitHubSession(session){
-    return chrome.storage.session.set({[githubSessionKey]:session});
+export function saveGitHubSession(session,resetRestorationAttempt=false){
+    const items={[githubSessionKey]:session};
+    if(resetRestorationAttempt){
+        items[githubRestorationAttemptKey]=false;
+    }
+    return chrome.storage.session.set(items);
 }
 
 export function clearGitHubSession(){
@@ -19,6 +25,38 @@ export function clearGitHubSession(){
 
 export function restrictRepositoryStorage(){
     return chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
+}
+
+export async function readGitHubRestoration(){
+    const {[githubRestorationKey]:setting}=await chrome.storage.local.get(githubRestorationKey);
+    if(Number.isSafeInteger(setting?.accountId) && setting.accountId>0 && typeof setting.enabled==="boolean"){
+        return {accountId:setting.accountId,enabled:setting.enabled};
+    }
+}
+
+export function saveGitHubRestoration({accountId,enabled}){
+    return chrome.storage.local.set({[githubRestorationKey]:{accountId,enabled}});
+}
+
+export function clearGitHubRestoration(){
+    return chrome.storage.local.remove(githubRestorationKey);
+}
+
+export async function readGitHubRestorationAttempt(){
+    return (await chrome.storage.session.get(githubRestorationAttemptKey))[githubRestorationAttemptKey];
+}
+
+export function markGitHubRestorationAttempt(attemptId){
+    return chrome.storage.session.set({[githubRestorationAttemptKey]:attemptId});
+}
+
+export function beginGitHubDisconnect(){
+    //drop the token and block restoration together before clearing the durable setting
+    return chrome.storage.session.set({[githubSessionKey]:null,[githubRestorationAttemptKey]:"disconnecting"});
+}
+
+export function finishGitHubDisconnect(){
+    return chrome.storage.session.remove([githubSessionKey,githubRestorationAttemptKey]);
 }
 
 export async function readSelectedRepository(accountId){

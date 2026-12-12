@@ -4,6 +4,9 @@ const githubStatus=document.getElementById("github-status");
 const githubError=document.getElementById("github-error");
 const connectButton=document.getElementById("github-connect");
 const disconnectButton=document.getElementById("github-disconnect");
+const restorationSetting=document.getElementById("github-session-restoration");
+const restorationCheckbox=document.getElementById("github-restore-session");
+const restorationStatus=document.getElementById("github-restore-session-status");
 const silentAuthOptions=document.getElementById("github-silent-auth");
 const silentAuthForm=document.getElementById("github-silent-auth-form");
 const silentAuthAccount=document.getElementById("github-silent-auth-account");
@@ -59,6 +62,7 @@ const queueStateLabels=new Map([
 ]);
 let connectAction="github.connect";
 let latestRequest=0;
+let checkingConnection=false;
 let latestRepositoryRequest=0;
 let latestQueueRequest=0;
 let connectedUsername;
@@ -626,24 +630,30 @@ async function updateRepositories(message){
     }
 }
 
-function showConnection({state,username,message,canDisconnect}){
+function showConnection({state,username,message,canDisconnect,canReconnect,restorationEnabled}){
     const connected=state==="connected";
     const connecting=state==="connecting";
+    const retryStatus=canDisconnect && !canReconnect;
     if(connected){
         githubStatus.textContent=`GitHub connected as ${username}`;
     }else if(connecting){
         githubStatus.textContent="Connecting to GitHub…";
     }else{
-        githubStatus.textContent=canDisconnect?"GitHub session saved locally":"GitHub not connected";
+        githubStatus.textContent=retryStatus?"GitHub session saved locally":"GitHub not connected";
     }
     githubError.textContent=message??"";
     githubError.hidden=!message;
-    connectAction=canDisconnect?"github.status":"github.connect";
-    connectButton.textContent=canDisconnect?"Try again":"Connect GitHub";
+    connectAction=retryStatus?"github.status":"github.connect";
+    connectButton.textContent=retryStatus?"Try again":"Connect GitHub";
     connectButton.hidden=connected;
     connectButton.disabled=connecting;
     disconnectButton.hidden=!connected && !canDisconnect;
     disconnectButton.disabled=false;
+    restorationSetting.hidden=!connected || typeof restorationEnabled!=="boolean";
+    restorationCheckbox.checked=restorationEnabled===true;
+    restorationCheckbox.disabled=restorationSetting.hidden;
+    restorationStatus.textContent="";
+    restorationStatus.hidden=true;
     const nextUsername=connected?username:undefined;
     if(connectedUsername!==nextUsername){
         repositoryAccountId=undefined;
@@ -666,6 +676,7 @@ function showConnection({state,username,message,canDisconnect}){
 
 async function updateConnection(action){
     const request=++latestRequest;
+    checkingConnection=action==="github.status";
     latestRepositoryRequest++;
     creatingRepository=false;
     checkConnectionAfterWrite=false;
@@ -677,6 +688,7 @@ async function updateConnection(action){
     }
     connectButton.disabled=true;
     disconnectButton.disabled=true;
+    restorationCheckbox.disabled=true;
     let status;
     try{
         status=await chrome.runtime.sendMessage(action);
@@ -684,9 +696,30 @@ async function updateConnection(action){
         //the worker may have stopped while the popup was waiting
     }
     if(request===latestRequest){
+        checkingConnection=false;
         showConnection(status??{state:"error",message:"Leet2Git could not check the connection. Try again."});
     }
 }
+
+restorationCheckbox.addEventListener("change",async()=>{
+    const request=latestRequest;
+    const enabled=restorationCheckbox.checked;
+    restorationCheckbox.disabled=true;
+    restorationStatus.hidden=true;
+    const result=await chrome.runtime.sendMessage({type:"github.setSessionRestoration",username:connectedUsername,enabled})
+        .catch(()=>undefined);
+    if(request!==latestRequest){
+        return;
+    }
+    if(typeof result?.restorationEnabled==="boolean"){
+        restorationCheckbox.checked=result.restorationEnabled;
+    }else{
+        restorationCheckbox.checked=!enabled;
+        restorationStatus.textContent=result?.message??"Leet2Git could not confirm the setting. Try again.";
+        restorationStatus.hidden=false;
+    }
+    restorationCheckbox.disabled=false;
+});
 
 silentAuthForm.addEventListener("submit",async(event)=>{
     event.preventDefault();
@@ -750,6 +783,10 @@ chrome.runtime.onMessage.addListener((message,sender)=>{
     }
     if(message==="github.queueChanged"){
         updateQueue();
+    }else if(message==="github.restoringSession" && checkingConnection){
+        githubStatus.textContent="Restoring GitHub session…";
+        disconnectButton.hidden=false;
+        disconnectButton.disabled=false;
     }else if(message==="github.statusChanged"){
         if(creatingRepository || synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause){
             //let the write report its result before checking the connection again

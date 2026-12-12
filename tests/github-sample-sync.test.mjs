@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {sampleOptions} from "../dev/submission-samples.js";
+import {authBackendUrl} from "../src/github/oauth.js";
 
 const token="ghu_sync_fixture";
 const user={id:42,login:"Arif-kemal"};
@@ -16,6 +17,7 @@ const indexKey=`githubReadmeIndex:${user.id}:${repository.id}`;
 const learningNotesKey=`githubLearningNotesEnabled:${user.id}:${repository.id}`;
 const pendingKey=`githubSampleReferenceUpdate:${repository.id}`;
 const queueKey="githubSyncQueue";
+const restorationKey="githubSessionRestoration";
 const alarmName="leet2git.syncQueue";
 const installationsPath="GET /user/installations?per_page=100";
 const repositoriesPath=`GET /user/installations/${installation.id}/repositories?per_page=100`;
@@ -102,7 +104,11 @@ async function mockWorker(context){
                 }
                 Object.assign(data,structuredClone(items));
             },
-            async remove(key){delete data[key];}
+            async remove(keys){
+                for(const key of [keys].flat()){
+                    delete data[key];
+                }
+            }
         };
     }
     const extensionId="abcdefghijklmnopabcdefghijklmnop";
@@ -158,11 +164,22 @@ async function mockWorker(context){
     return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs};
 }
 
-function mockGitHub(context,routes={}){
+function mockGitHub(context,routes={},authorizationCalls){
     const calls=[];
     const unexpected=[];
     context.after(()=>assert.deepEqual(unexpected,[]));
-    context.mock.method(globalThis,"fetch",async(request)=>{
+    context.mock.method(globalThis,"fetch",async(request,options)=>{
+        if(authorizationCalls && typeof request==="string"){
+            const url=new URL(request);
+            assert.equal(url.origin,authBackendUrl);
+            assert.equal(options.method,"POST");
+            authorizationCalls.push(url.pathname);
+            if(url.pathname==="/github/start"){
+                return Response.json({clientId:"test-client-id"});
+            }
+            assert.equal(url.pathname,"/github/exchange");
+            return Response.json({accessToken:token,expiresAt:Date.now()+3600000});
+        }
         const url=new URL(request.url);
         const key=`${request.method} ${url.pathname}${url.search}`;
         calls.push(key);
@@ -175,6 +192,14 @@ function mockGitHub(context,routes={}){
         return route(request);
     });
     return calls;
+}
+
+function mockSilentAuthorization(){
+    const redirectUri=`https://${chrome.runtime.id}.chromiumapp.org/github`;
+    chrome.identity={getRedirectURL:()=>redirectUri,async launchWebAuthFlow({url,interactive}){
+        assert.equal(interactive,false);
+        return `${redirectUri}?code=sample-restore-code&state=${new URL(url).searchParams.get("state")}`;
+    }};
 }
 
 function ref(sha){
@@ -750,6 +775,64 @@ test("a successful silent authorization probe leaves pending submissions waiting
     assert.equal((await request("github.queueStatus")).waitingCount,1);
     assert.deepEqual(queuedEntries(local),before);
     assert.deepEqual(calls,["/github/start","/github/exchange","/user"]);
+});
+
+test("restoration preserves queue isolation, synchronization pause, retry timing, and uncertain update state",async(context)=>{
+    const authorizationCalls=[];
+    const otherUser={id:88,login:"another-user"};
+    let githubUser=otherUser;
+    const calls=mockGitHub(context,{...authRoutes(),"GET /user":()=>Response.json(githubUser)},authorizationCalls);
+    const {request,restart,local,sessionData,alarms,clock}=await mockWorker(context);
+    mockSilentAuthorization();
+    assert.deepEqual(await request(pauseMessage(true)),{automaticPaused:true});
+    assert.equal((await request(syncMessage())).status,"queued");
+    assert.equal((await request(syncMessage(repository.id,"add-two-numbers"))).status,"queued");
+    const [blocked,rateLimited]=queuedEntries(local);
+    Object.assign(blocked,{state:"blocked",failure:"authentication",attempts:2});
+    const deadline=clock.now+60000;
+    Object.assign(rateLimited,{state:"retry",failure:"rateLimit",attempts:1,nextAt:deadline});
+    const otherEntry={...blocked,id:crypto.randomUUID(),accountId:otherUser.id};
+    queuedEntries(local).push(otherEntry);
+    const journal={accountId:user.id,queueId:blocked.id,branch,previousSha:oldCommit,commitSha:newCommit};
+    local[pendingKey]=journal;
+    local[restorationKey]={accountId:user.id,enabled:true};
+    local[`githubRepository:${otherUser.id}`]={...selection(otherRepository),accountId:otherUser.id};
+    const before=structuredClone(local);
+    delete sessionData.githubSession;
+    await restart();
+    assert.deepEqual(authorizationCalls,[]);
+    assert.equal((await request("github.status")).message,"GitHub account mismatch. Please verify your account and try again.");
+    assert.equal((await request("github.queueStatus")).waitingCount,3);
+    assert.deepEqual(local,before);
+    assert.deepEqual(calls,["GET /user"]);
+
+    //clear the browser-session marker while retaining the profile's durable state
+    delete sessionData.githubSessionRestorationAttempt;
+    await restart();
+    githubUser=user;
+    assert.deepEqual(await request("github.status"),{state:"connected",username:user.login,restorationEnabled:true});
+    await waitFor(()=>queuedEntries(local)[0]?.state==="queued","Restoration did not release the original authentication block.");
+    const status=await request("github.queueStatus");
+    assert.equal(status.automaticPaused,true);
+    assert.equal(status.waitingCount,1);
+    assert.deepEqual(queuedEntries(local).slice(1),before[queueKey].entries.slice(1));
+    assert.deepEqual(local[pendingKey],journal);
+    const {accountId,...selected}=selection(repository);
+    const listed=await request("github.repositories");
+    assert.equal(listed.accountId,accountId);
+    assert.deepEqual(listed.selected,{...selected,visibility:"private"});
+    assert.deepEqual(writeCalls(calls),[]);
+    assert.equal(alarms.has(alarmName),false);
+
+    assert.deepEqual(await request(pauseMessage(false)),{automaticPaused:false});
+    await waitFor(()=>alarms.get(alarmName)?.scheduledTime===deadline,"Resume did not honor the saved GitHub cooldown.");
+    assert.deepEqual(local[pendingKey],journal);
+    assert.deepEqual(writeCalls(calls),[]);
+    assert.deepEqual(await request("github.disconnect"),{state:"disconnected"});
+    assert.equal(local[restorationKey],undefined);
+    assert.equal(queuedEntries(local).length,3);
+    assert.deepEqual(local[pendingKey],journal);
+    assert.deepEqual(authorizationCalls,["/github/start","/github/exchange","/github/start","/github/exchange"]);
 });
 
 test("stages observed sample metadata independently of GitHub and synchronization queue failures",async(context)=>{
@@ -1360,6 +1443,48 @@ test("verifies a lost reference-update response after a worker restart without r
     await waitFor(()=>queuedEntries(local).length===0 && !local[pendingKey],"A confirmed outcome was not removed from the queue.");
     assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
     assert.equal(calls.slice(recoveryIndex).filter((call)=>call===getRef).length,2);
+});
+
+test("preserves a publication marker through authentication failure and verifies it after silent restoration",async(context)=>{
+    const {request,local,sessionData,alarms,fireAlarm,restart}=await mockWorker(context);
+    mockSilentAuthorization();
+    const authorizationCalls=[];
+    let published=false;
+    let authorized=true;
+    const calls=mockGitHub(context,{
+        ...authRoutes(),...gitRoutes(),
+        [getRef]:()=>authorized?ref(published?newCommit:oldCommit):new Response(null,{status:401}),
+        [patchRef]:()=>{
+            published=true;
+            throw new Error("Response lost after GitHub updated the branch.");
+        }
+    },authorizationCalls);
+    assert.equal((await request(syncMessage())).status,"uncertain");
+    const marker=structuredClone(local[pendingKey]);
+    assert.equal(marker.commitSha,newCommit);
+    assert.equal(marker.queueId,queuedEntries(local)[0].id);
+    authorized=false;
+    const firstVerification=calls.length;
+    await fireAlarm();
+    await waitFor(()=>!alarms.has(alarmName) && queuedEntries(local)[0]?.failure==="authentication",
+        "The queue did not stop after GitHub rejected the token.");
+    assert.equal(sessionData.githubSession,undefined);
+    assert.equal(queuedEntries(local)[0].id,marker.queueId);
+    assert.deepEqual(local[pendingKey],marker);
+    assert.equal(calls.slice(firstVerification).filter((call)=>call===getRef).length,1);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+
+    authorized=true;
+    local[restorationKey]={accountId:user.id,enabled:true};
+    await restart();
+    assert.deepEqual(authorizationCalls,[]);
+    const reconnection=calls.length;
+    assert.equal((await request("github.status")).state,"connected");
+    await waitFor(()=>!queuedEntries(local).length && !local[pendingKey],"The confirmed publication was not recovered.");
+    assert.deepEqual(authorizationCalls,["/github/start","/github/exchange"]);
+    assert.ok(calls.slice(reconnection).includes(repositoriesPath));
+    assert.equal(calls.slice(reconnection).filter((call)=>call===getRef).length,1);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
 });
 
 test("verifies a pre-queue publication marker without consuming the newly queued submission",async(context)=>{

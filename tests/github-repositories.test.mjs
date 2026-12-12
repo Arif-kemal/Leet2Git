@@ -50,6 +50,7 @@ test("lists public and private repositories from paginated installations and ded
     });
     assert.deepEqual(await listWritableRepositories(token),[publicMetadata,privateMetadata]);
     assert.equal(fetchMock.mock.callCount(),5);
+    assert.ok(fetchMock.mock.calls.every(({arguments:[request]})=>request.redirect==="error"));
 });
 
 test("requires installation Contents write access and user push permission",async(context)=>{
@@ -132,7 +133,11 @@ async function mockWorker(context,{session={accessToken:token,expiresAt:Date.now
             async setAccessLevel({accessLevel}){access.push(accessLevel);},
             async get(key){return {[key]:data[key]};},
             async set(items){Object.assign(data,items);},
-            async remove(key){delete data[key];}
+            async remove(keys){
+                for(const key of [keys].flat()){
+                    delete data[key];
+                }
+            }
         };
     }
     const extensionId="abcdefghijklmnopabcdefghijklmnop";

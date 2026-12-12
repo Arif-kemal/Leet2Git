@@ -8,20 +8,26 @@ import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from 
 import {createStatisticsRecorder} from "./statistics-recorder.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
-    clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readLearningNotesEnabled,readReadmeIndexSetting,readSelectedRepository,
-    restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository
+    beginGitHubDisconnect,clearGitHubRestoration,clearGitHubSession,finishGitHubDisconnect,markGitHubRestorationAttempt,
+    readAutomaticSyncPaused,readGitHubRestoration,readGitHubRestorationAttempt,readGitHubSession,readLearningNotesEnabled,
+    readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,restrictSessionStorage,saveGitHubRestoration,
+    saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository
 } from "../storage/storage.js";
 import {enqueueSync,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";
 
 const repositoryActions=["github.repositories","github.refreshRepositories","github.selectRepository","github.createRepository"];
 const accountChanged="Your GitHub account changed. Reopen the popup and refresh repositories.";
+const accountMismatch="GitHub account mismatch. Please verify your account and try again.";
+const reconnectRequired="Automatic GitHub session restoration stopped. Connect GitHub to try again.";
+const disconnectUnconfirmed="Leet2Git could not confirm a lasting disconnect. Try disconnecting again.";
 const creationOutcomeUnknown="The repository may already exist. Refresh repositories and check GitHub before trying to create it again.";
 const sampleRepository="Arif-kemal/Leet2Git-Creation-Test";
 const syncSelectionChanged="The selected repository changed. Refresh repositories and select the test repository again.";
 let storageReady;
 let repositoryStorageReady;
 let currentAction;
-let silentAuthorizationProbe;
+let authorization;
+let restorationSetting;
 let creationPending=false;
 let verifiedAt;
 let lastError;
@@ -47,6 +53,10 @@ function disconnected(){
 
 async function forgetSession(){
     await clearGitHubSession();
+    clearSessionCaches();
+}
+
+function clearSessionCaches(){
     verifiedAt=undefined;
     repositoryCache=undefined;
     objectCache.clear();
@@ -124,44 +134,182 @@ async function readValidSession(allowReconnect=false){
     return session;
 }
 
-async function updateConnection(action){
+async function getRestorationSetting(){
+    restorationSetting??=prepareRepositoryStorage().then(readGitHubRestoration).catch((error)=>{
+        restorationSetting=undefined;
+        throw error;
+    });
+    return restorationSetting;
+}
+
+async function rememberRestorationSetting(setting){
+    await prepareRepositoryStorage();
+    restorationSetting=undefined;
+    if(setting){
+        await saveGitHubRestoration(setting);
+    }else{
+        await clearGitHubRestoration();
+    }
+    restorationSetting=Promise.resolve(setting);
+}
+
+async function setSessionRestoration({enabled,username}){
+    await prepareSessionStorage();
+    const session=await readValidSession();
+    const setting=await getRestorationSetting();
+    if(!session || session.user.login!==username || setting?.accountId!==session.user.id){
+        return {message:"Connect GitHub again before changing automatic restoration."};
+    }
+    await rememberRestorationSetting({accountId:setting.accountId,enabled});
+    return {restorationEnabled:enabled};
+}
+
+function startAuthorization(options){
+    authorization=authorizeGitHub(options).finally(()=>{authorization=undefined;});
+    return authorization;
+}
+
+async function waitForAuthorization(work,signal){
+    let abort;
+    const canceled=new Promise((resolve,reject)=>{
+        abort=()=>reject(signal.reason);
+        if(signal.aborted){
+            abort();
+        }else{
+            signal.addEventListener("abort",abort,{once:true});
+        }
+    });
+    try{
+        return await Promise.race([work,canceled]);
+    }finally{
+        signal.removeEventListener("abort",abort);
+    }
+}
+
+async function installSession(session,operation,interactive=false){
+    const {signal}=operation.controller;
+    signal.throwIfAborted();
+    if(session.expiresAt<=Date.now()){
+        throw new GitHubAuthError("Your GitHub connection expired. Try connecting again.");
+    }
+    await saveGitHubSession(session,interactive);
+    if(signal.aborted){
+        await forgetSession();
+        signal.throwIfAborted();
+    }
+    clearSessionCaches();
+    verifiedAt=Date.now();
+    operation.authenticatedAccountId=session.user.id;
+}
+
+function reconnectStatus(message){
+    return {state:"error",canDisconnect:true,canReconnect:true,message};
+}
+
+async function restoreSession(operation,previousError){
+    const {signal}=operation.controller;
+    const setting=await getRestorationSetting();
+    if(authorization || signal.aborted){
+        return disconnected();
+    }
+    const attempted=setting?await readGitHubRestorationAttempt():undefined;
+    if(attempted==="disconnecting"){
+        return reconnectStatus(disconnectUnconfirmed);
+    }
+    if(!setting?.enabled){
+        if(previousError){
+            throw previousError;
+        }
+        return disconnected();
+    }
+    operation.restoring=true;
+    if(attempted!==undefined && attempted!==false){
+        return reconnectStatus(lastError??reconnectRequired);
+    }
+    //consume the attempt before contacting the backend so a stopped worker cannot replay it
+    signal.throwIfAborted();
+    const attemptId=crypto.randomUUID();
+    await markGitHubRestorationAttempt(attemptId);
+    signal.throwIfAborted();
+    chrome.runtime.sendMessage("github.restoringSession").catch(()=>{});
+    const session=await waitForAuthorization(startAuthorization({interactive:false,signal}),signal);
+    if(session.user.id!==setting.accountId){
+        throw new GitHubAuthError(accountMismatch);
+    }
+    const [current,activeSession,activeAttempt]=await Promise.all([
+        readGitHubRestoration(),readGitHubSession(),readGitHubRestorationAttempt()
+    ]);
+    if(current?.accountId!==setting.accountId || !current.enabled || activeSession || activeAttempt!==attemptId){
+        return disconnected();
+    }
+    await installSession(session,operation);
+    return {...connected(session.user),restorationEnabled:true};
+}
+
+async function updateConnection(operation){
+    const {name:action,controller}=operation;
     await prepareSessionStorage();
     if(action==="github.disconnect"){
-        await forgetSession();
+        await beginGitHubDisconnect();
+        clearSessionCaches();
+        await rememberRestorationSetting();
+        await finishGitHubDisconnect();
         return {state:"disconnected"};
     }
 
-    const session=await readValidSession(action==="github.connect");
-    if(session){
-        return verifySession(session);
+    const interactive=action==="github.connect";
+    let previousError;
+    try{
+        const session=await readValidSession(interactive);
+        if(session){
+            const status=await verifySession(session);
+            if(status.state!=="connected"){
+                return status;
+            }
+            const setting=await getRestorationSetting().catch(()=>undefined);
+            if(interactive && !controller.signal.aborted){
+                operation.authenticatedAccountId=session.user.id;
+            }
+            return setting?.accountId===session.user.id?{...status,restorationEnabled:setting.enabled}:status;
+        }
+    }catch(error){
+        if(interactive || !(error instanceof GitHubAuthError)){
+            throw error;
+        }
+        previousError=error;
     }
-    if(action==="github.status"){
-        return disconnected();
+    if(!interactive){
+        return restoreSession(operation,previousError);
     }
-    const authorized=await authorizeGitHub();
-    await saveGitHubSession(authorized);
-    repositoryCache=undefined;
-    objectCache.clear();
-    verifiedAt=Date.now();
-    return connected(authorized.user);
+    const {signal}=controller;
+    if(authorization){
+        //allow the backend's single active attempt to finish before starting another
+        await waitForAuthorization(authorization.catch(()=>{}),signal);
+    }
+    signal.throwIfAborted();
+    const authorized=await waitForAuthorization(startAuthorization({signal}),signal);
+    const previous=await getRestorationSetting();
+    signal.throwIfAborted();
+    const enabled=previous?.accountId===authorized.user.id && previous.enabled;
+    await rememberRestorationSetting({accountId:authorized.user.id,enabled});
+    await installSession(authorized,operation,true);
+    return {...connected(authorized.user),restorationEnabled:enabled};
 }
 
 async function testSilentAuthorization(expectedAccountId){
     if(!await isDevelopmentInstallation()){
         return {state:"unavailable",message:"Silent authorization testing is available in unpacked development installations only."};
     }
-    if(silentAuthorizationProbe || currentAction?.name==="github.connect"){
+    if(authorization || ["github.connect","github.status","github.disconnect"].includes(currentAction?.name)){
         return {state:"busy",message:"Wait for the current GitHub authorization to finish."};
     }
     //keep the probe result separate from the connection and queue
-    silentAuthorizationProbe=authorizeGitHub({interactive:false}).then(({user})=>{
+    return startAuthorization({interactive:false}).then(({user})=>{
         if(user.id!==expectedAccountId){
-            return {state:"accountMismatch",message:`GitHub returned ${user.login} (ID ${user.id}). Expected ID ${expectedAccountId}.`};
+            return {state:"accountMismatch",message:accountMismatch};
         }
         return {state:"authorized",message:`Silent authorization succeeded for ${user.login}. The probe discarded the token.`};
-    },(error)=>({state:"failed",message:error instanceof GitHubAuthError?error.message:"The silent authorization test could not finish."}))
-        .finally(()=>{silentAuthorizationProbe=undefined;});
-    return silentAuthorizationProbe;
+    },(error)=>({state:"failed",message:error instanceof GitHubAuthError?error.message:"The silent authorization test could not finish."}));
 }
 
 async function loadRepositories(session,operation){
@@ -517,27 +665,27 @@ async function executeSyncEntry({entry,pending}){
 }
 
 function runAction(action,input){
-    if(action==="github.connect" && silentAuthorizationProbe){
-        //the local backend keeps one active authorization attempt
-        return silentAuthorizationProbe.then(()=>runAction(action,input));
-    }
     const selection=action==="github.selectRepository"?input:undefined;
     const creation=action==="github.createRepository"?input:undefined;
     const queueAttempt=action==="github.processSyncEntry";
     const settlingIndex=action==="github.settleSyncIndex";
     const queueAction=queueAttempt || settlingIndex;
+    const settingRestoration=action==="github.setSessionRestoration";
     const settingIndex=action==="github.setReadmeIndex";
     const settingNotes=action==="github.setLearningNotes";
     const openingNotes=action==="github.openSampleNotes";
     const notesAction=settingNotes || openingNotes;
-    const repositoryAction=queueAction || settingIndex || notesAction || repositoryActions.includes(action);
+    const repositoryAction=queueAction || settingRestoration || settingIndex || notesAction || repositoryActions.includes(action);
     if(currentAction){
+        if(action==="github.disconnect" || (action==="github.connect" && currentAction.name==="github.status")){
+            currentAction.controller?.abort();
+        }
         if(action==="github.status" && currentAction.name==="github.connect"){
             return Promise.resolve({state:"connecting"});
         }
         const sameSelection=selection?.repositoryId===currentAction.selection?.repositoryId &&
             selection?.accountId===currentAction.selection?.accountId;
-        if((!settingIndex && !notesAction && action===currentAction.name && sameSelection) ||
+        if((!settingRestoration && !settingIndex && !notesAction && action===currentAction.name && sameSelection) ||
             (action==="github.status" && !currentAction.repositoryAction) ||
             (action==="github.repositories" && currentAction.name==="github.refreshRepositories")){
             return currentAction.result;
@@ -550,12 +698,27 @@ function runAction(action,input){
     }
 
     const operation={name:action,selection,creation,repositoryAction};
+    if(action==="github.status" || action==="github.connect"){
+        operation.controller=new AbortController();
+    }
     const work=queueAttempt?executeSyncEntry(input):settlingIndex?settleIndexState(input.repositoryId,input.pending).then(()=>({})):
+        settingRestoration?setSessionRestoration(input):
         settingIndex?setReadmeIndex(input):settingNotes?setLearningNotes(input):openingNotes?openSampleNotes(input):
-        repositoryAction?updateRepositories(operation):updateConnection(action);
+        repositoryAction?updateRepositories(operation):updateConnection(operation);
     operation.result=work.catch((error)=>{
+        if(operation.controller?.signal.aborted){
+            return {state:"disconnected"};
+        }
         if(queueAction){
             return {queueError:error};
+        }
+        if(settingRestoration){
+            return {message:"Leet2Git could not save the automatic restoration setting. Try again."};
+        }
+        if(action==="github.disconnect" || operation.restoring){
+            lastError=action==="github.disconnect"?disconnectUnconfirmed:
+                error instanceof GitHubAuthError?error.message:reconnectRequired;
+            return reconnectStatus(lastError);
         }
         if(settingIndex){
             return {message:error instanceof GitHubAuthError?error.message:"Leet2Git could not save the README indexing setting. Try again."};
@@ -594,11 +757,12 @@ function runAction(action,input){
             lastError=undefined;
         }
         currentAction=undefined;
-        if((!repositoryAction && action!=="github.status") || (status.connection?.state==="error" && !status.connection.canDisconnect)){
+        if(action==="github.connect" || (action==="github.disconnect" && status.state==="disconnected") ||
+            (status.connection?.state==="error" && !status.connection.canDisconnect)){
             chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});
         }
-        if(action==="github.connect" && status.state==="connected"){
-            void processor.resumeAuthentication().catch(()=>{});
+        if(operation.authenticatedAccountId && !operation.controller.signal.aborted){
+            void processor.resumeAuthentication(operation.authenticatedAccountId).catch(()=>{});
         }else if(action==="github.disconnect" || action==="github.selectRepository" || action==="github.createRepository"){
             queueChanged();
             void processor.restore().catch(()=>{});
@@ -652,6 +816,14 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         }
         testSilentAuthorization(expectedAccountId).catch(()=>({state:"failed",message:"The silent authorization test could not finish."}))
             .then(sendResponse);
+        return true;
+    }
+    if(action==="github.setSessionRestoration"){
+        const {enabled,username}=message;
+        if(typeof enabled!=="boolean" || typeof username!=="string"){
+            return;
+        }
+        runAction(action,{enabled,username}).then(sendResponse);
         return true;
     }
     if(message==="github.queueStatus"){

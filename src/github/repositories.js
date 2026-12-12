@@ -132,7 +132,7 @@ async function listInstallationRepositories(installationId,options){
 export async function listWritableRepositories(accessToken){
     const options={
         headers:{Authorization:`Bearer ${accessToken}`},
-        cache:"no-store",
+        cache:"no-store",redirect:"error",
         signal:AbortSignal.timeout(20000),
         includeHeaders:true,
         classifyError:classifyRateLimit

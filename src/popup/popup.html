@@ -12,6 +12,13 @@
       <p id="github-status" role="status">Checking GitHub connection…</p>
       <p id="github-error" role="alert" hidden></p>
       <button id="github-connect" type="button" disabled>Connect GitHub</button>
+      <div id="github-session-restoration" hidden>
+        <label>
+          <input id="github-restore-session" type="checkbox" aria-describedby="github-restore-session-status">
+          Automatically restore GitHub session
+        </label>
+        <p id="github-restore-session-status" role="status" hidden></p>
+      </div>
       <section id="github-repositories" aria-label="GitHub repositories" hidden>
         <p id="github-selected-repository"></p>
         <div role="status">

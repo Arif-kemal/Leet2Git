@@ -15,6 +15,12 @@ Future synchronization work follows the existing submission rules, caching and p
 - Let users create a public or private repository from Leet2Git. Suggest `Leet2Git` as the repository name and allow a custom name.
 - Remember the selected repository locally for future synchronizations.
 
+### GitHub authentication
+
+- Phase 3.6.0 evaluated silent OAuth authorization in Chrome. Phase 3.6.1 added internal token lifecycle validation and rotation coordination. [Probe observations](SILENT-AUTHENTICATION.md#observations) · [Token lifecycle](TOKEN-LIFECYCLE.md)
+- Phase 3.6.2 adds opt-in restoration for the last interactively verified account when the popup finds no usable session. Credentials remain in trusted browser session storage. The owner's live probe observations and the pending signed-out, disconnect, and synchronization checks are recorded in the [Chrome walkthrough](AUTHENTICATION.md#test-automatic-restoration-in-chrome).
+- Future work includes the minimal stateless Cloudflare Worker for OAuth with PKCE, a production review of refresh and revocation, and a separate evaluation of whether queue events should initiate restoration.
+
 ## Submission management
 
 Synchronize each problem and language independently. Retain the newest accepted submission when one exists and the newest completed failure otherwise. Track the latest outcome and latest unsuccessful outcome separately from the retained solution. Sort by the UTC submission timestamp first. For equal timestamps, order IDs lexicographically as a stable tie-breaker. The ID order carries no timing information.

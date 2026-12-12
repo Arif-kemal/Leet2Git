@@ -328,11 +328,13 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         }).then((ready)=>ready?wake():undefined);
     }
 
-    async function resumeAuthentication(){
+    async function resumeAuthentication(accountId){
         if(running){
             await running;
         }
-        const {accountId}=await getScope();
+        if((await getScope()).accountId!==accountId){
+            return;
+        }
         await resumeQueuedAuthentication(accountId);
         notify();
         return restore();

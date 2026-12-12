@@ -71,7 +71,7 @@ export function isGitHubUser(user){
 export async function getGitHubUser(accessToken){
     const user=await githubRequest("/user",{
         headers:{Authorization:`Bearer ${accessToken}`},
-        cache:"no-store",
+        cache:"no-store",redirect:"error",
         signal:AbortSignal.timeout(8000),
         classifyError:classifyRateLimit
     });
@@ -81,13 +81,16 @@ export async function getGitHubUser(accessToken){
     return {id:user.id,login:user.login};
 }
 
-export async function authorizeGitHub({interactive=true}={}){
+export async function authorizeGitHub({interactive=true,signal}={}){
+    signal?.throwIfAborted();
     const redirectUri=chrome.identity.getRedirectURL("github");
     const state=randomOAuthValue();
     const codeVerifier=randomOAuthValue();
     const codeChallenge=await createPkceChallenge(codeVerifier);
+    signal?.throwIfAborted();
     const expiresAt=Date.now()+authorizationLifetime;
     const start=await postToBackend("/github/start",{redirectUri,state,codeChallenge});
+    signal?.throwIfAborted();
     if(!isClientId(start?.clientId)){
         throw new GitHubAuthError("The local authentication backend returned an invalid GitHub Client ID.");
     }
@@ -108,11 +111,13 @@ export async function authorizeGitHub({interactive=true}={}){
     }catch{
         throw new GitHubAuthError(interactive?"GitHub sign-in was canceled or interrupted. Try connecting again.":silentFailure);
     }
+    signal?.throwIfAborted();
     if(!interactive && !callbackUrl){
         throw new GitHubAuthError(silentFailure);
     }
     const code=readAuthorizationCode(callbackUrl,{redirectUri,state,expiresAt});
     const exchange=await postToBackend("/github/exchange",{redirectUri,state,code,codeVerifier});
+    signal?.throwIfAborted();
     if(!isGitHubUserToken(exchange?.accessToken) || !Number.isSafeInteger(exchange.expiresAt) || exchange.expiresAt<=Date.now()){
         throw new GitHubAuthError("GitHub did not return a valid expiring token. Try connecting again.");
     }
@@ -126,6 +131,7 @@ export async function authorizeGitHub({interactive=true}={}){
         }
         throw new GitHubAuthError("Your GitHub account could not be verified. Try connecting again.");
     }
+    signal?.throwIfAborted();
     if(exchange.expiresAt<=Date.now()){
         throw new GitHubAuthError("Your GitHub connection expired. Try connecting again.");
     }
