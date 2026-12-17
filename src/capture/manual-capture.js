@@ -30,7 +30,7 @@ export async function captureSubmission(command,tab){
     }
     const fixtureUrl=chrome.runtime.getURL("dev/capture-session.html");
     if(Number.isInteger(tab?.id) && (tab.url===fixtureUrl || !tab.url)){
-        //the fixture tab owns its session, so it can survive an idle worker
+        //let the fixture supply its current problem and result view
         const handled=await chrome.runtime.sendMessage({type:"capture.toggleFixtureSession",tabId:tab.id}).catch(()=>false);
         if(handled===true || tab.url===fixtureUrl){
             return;

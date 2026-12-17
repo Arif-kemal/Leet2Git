@@ -29,7 +29,9 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 
 We use bundled samples to try a capture session. After reloading the unpacked extension, copy its ID from `chrome://extensions` and open `chrome-extension://<extension-id>/dev/capture-session.html` in a tab. Press **Alt+G** once and select different results for the same problem. Switch back to **Description**, edit the draft, and reopen a result to check that its saved code and count stay the same. Try the two accepted results with identical code and different IDs to see both attempts counted.
 
-The fixture keeps snapshots in the tab's memory. Pressing **Alt+G** again, changing the problem, or leaving the page clears the session. We process fixture view and visibility events. On LeetCode, **Alt+G** still uses the manual preview and diagnostics.
+We save the active problem and verified snapshots in `chrome.storage.session` by tab. Reload the fixture to check that the session and count return. Pressing **Alt+G** again, changing the problem, or closing the tab clears its session. Worker restarts use the saved state, and sessions have no idle timeout. We cap storage at 32 snapshots per tab and 512 KiB across the fixture. When a limit blocks a write, we keep the snapshots already saved.
+
+Hover over the capture badge or focus it with **Tab** for the attempt count and shortcut. Gray means inactive, green means active, and amber shows a check or storage issue. On LeetCode, **Alt+G** still uses the manual preview and diagnostics.
 
 ## Planned features
 
