@@ -21,6 +21,16 @@ We added an **Alt+G** shortcut to preview your own completed LeetCode practice s
 
 The prototype depends on the English submission layout. It supports individual practice results on `leetcode.com`. Hidden fields, older URLs, and changed page layouts can produce an error.
 
+When capture fails on a submission result, we open **Capture diagnostics** in the preview. It shows which fields we found and which checks failed. If the **Accepted** tab hides the **Description** tab, the problem title and difficulty may show as missing even when the verdict and submitted code are detected. A folded code block shows as incomplete.
+
+Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps mounted after switching to **Description**. We count result panels, hidden panels, and submitted-code block candidates outside the editor. We check the navigation entries Chrome exposes for this tab for matching practice submission URLs. An ID found only in history is a candidate. The report shows counts and availability only.
+
+### Local capture session prototype
+
+We use bundled samples to try a capture session. After reloading the unpacked extension, copy its ID from `chrome://extensions` and open `chrome-extension://<extension-id>/dev/capture-session.html` in a tab. Press **Alt+G** once and select different results for the same problem. Switch back to **Description**, edit the draft, and reopen a result to check that its saved code and count stay the same. Try the two accepted results with identical code and different IDs to see both attempts counted.
+
+The fixture keeps snapshots in the tab's memory. Pressing **Alt+G** again, changing the problem, or leaving the page clears the session. We process fixture view and visibility events. On LeetCode, **Alt+G** still uses the manual preview and diagnostics.
+
 ## Planned features
 
 - Sync submissions to GitHub through its REST API.
