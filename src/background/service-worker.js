@@ -1,4 +1,5 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
+import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {createGitObjectCache} from "../github/git-object-cache.js";
 import {isGitHubUserToken} from "../github/oauth.js";
@@ -777,6 +778,8 @@ function runAction(action,input){
         return result;
     }):operation.result;
 }
+
+chrome.commands?.onCommand.addListener(captureSubmission);
 
 chrome.alarms?.onAlarm.addListener(({name})=>{
     if(name===syncQueueAlarm){

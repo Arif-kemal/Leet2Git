@@ -1,0 +1,947 @@
+[1mdiff --git a/docs/AUTHENTICATION.md b/docs/AUTHENTICATION.md[m
+[1mindex b84d89e..aa499e2 100644[m
+[1m--- a/docs/AUTHENTICATION.md[m
+[1m+++ b/docs/AUTHENTICATION.md[m
+[36m@@ -38,13 +38,35 @@[m [mThe authorization request uses `offline_access` to ask for an expiring GitHub Ap[m
+ 2. Compare the displayed extension ID with `hamhceamabkgdojnmceepkgndakhehkg`. If it differs, use the unpacked installation with the registered ID or register the new exact `https://<id>.chromiumapp.org/github` callback for the development App, then update both backend settings.[m
+ 3. Open the popup, choose **Connect GitHub**, and cancel the GitHub window. Reopen the popup if Chrome closed it when showing the window. Verify that you can retry.[m
+ 4. Choose **Connect GitHub** again and authorize Leet2Git Sync on GitHub as the maintainer. Reopen the popup and verify that it shows **GitHub connected as** followed by your GitHub username. The extension verifies identity with `GET /user`. Use `Arif-kemal/Leet2Git-Test` for authentication and repository selection testing.[m
+[31m-5. Close the popup and any worker DevTools, let the worker go idle, and reopen the popup. Confirm that the username survives worker suspension. Then choose **Disconnect locally** and confirm that the popup stays disconnected after reopening. A Chrome restart also clears the session.[m
+[32m+[m[32m5. Close the popup and any worker DevTools, let the worker go idle, and reopen the popup. Confirm that the username survives worker suspension. Then choose **Disconnect locally** and confirm that the popup stays disconnected after reopening.[m
+ 6. Stop the local backend and try **Connect GitHub**. Verify that the popup points you to the backend. Restart it and retry.[m
+ [m
+[31m-**Disconnect locally** clears this browser's Leet2Git session. GitHub manages revocation separately under **Settings → Applications → Authorized GitHub Apps**. [GitHub guidance on reviewing authorized Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps)[m
+[31m-[m
+ See the [silent authorization design note and Chrome checks](SILENT-AUTHENTICATION.md) for the unpacked-only probe, its observations, and the account-based tests.[m
+ [m
+[32m+[m[32m## Automatic GitHub session restoration[m
+[32m+[m
+[32m+[m[32mAfter connecting interactively, you can turn on **Automatically restore GitHub session** in the popup. The setting starts off and applies to the last interactively verified GitHub account. When a popup status check finds no usable session, Leet2Git can try one silent OAuth authorization. It validates OAuth state, the exact callback, PKCE S256, and token expiration. Before saving the token or waking the queue, it verifies the account with GitHub's `GET /user` and compares its numeric ID with the saved account. A different returned account produces a generic error. Chrome runs this flow without opening a login window. [Chrome Identity API](https://developer.chrome.com/docs/extensions/reference/api/identity#type-WebAuthFlowDetails)[m
+[32m+[m
+[32m+[m[32mTrusted `chrome.storage.local` holds `githubSessionRestoration` with the numeric `accountId` and the boolean `enabled`. Trusted `chrome.storage.session` holds the expiring access token and verified profile in `githubSession`, plus a single bounded attempt marker in `githubSessionRestorationAttempt`. The worker marks an attempt before starting OAuth and retains the marker through failure and worker suspension. A fresh interactive connection re-arms restoration. Chrome clears session storage when the browser restarts, which allows a new attempt when the durable opt-in still exists. Tokens, authorization codes, PKCE verifiers, and client secrets stay out of extension local and sync storage. [Chrome storage areas](https://developer.chrome.com/docs/extensions/reference/api/storage#storage-areas)[m
+[32m+[m
+[32m+[m[32m**Disconnect locally** removes the temporary credentials and clears the opt-in before confirming success. A pending silent result is discarded. A failed storage operation shows a disconnect error with a retry option. If the local opt-in could not be cleared, it can still apply after a full Chrome restart. Repository selections, queued submissions, learning notes, statistics, and pending Git reference update records are preserved. Signing in interactively as a different GitHub user starts that user's preference off. GitHub manages remote revocation separately under **Settings → Applications → Authorized GitHub Apps**. [GitHub guidance on reviewing authorized Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps)[m
+[32m+[m
+[32m+[m[32mRestoration depends on the GitHub browser session, the App's authorization and account selection state, and GitHub and Chrome's handling of silent redirects. It offers best-effort recovery within those limits. If it stops, choose **Connect GitHub** to sign in explicitly. This phase uses the local backend and performs no token refresh. An already usable extension session follows the existing identity verification and cache behavior and skips the backend. Restoration can wake the existing queue for the verified account and saved repository. Pause settings, rate limits, retry deadlines, repository access checks, and uncertain update verification still apply. Queue events never initiate OAuth restoration. [Token lifecycle and Worker design](TOKEN-LIFECYCLE.md)[m
+[32m+[m
+[32m+[m[32m## Test automatic restoration in Chrome[m
+[32m+[m
+[32m+[m[32mUse a dedicated Chrome profile and the development GitHub App. Start the [local backend](#start-the-backend), load or reload the project in `chrome://extensions`, and verify the displayed extension ID matches the callback registered in the App and backend. Keep the development queue paused until the synchronization check. Run only one authorization test at a time against the local backend.[m
+[32m+[m
+[32m+[m[32m1. Sign into GitHub as account A and click **Connect GitHub** in the popup. Confirm that **Automatically restore GitHub session** is unchecked. Use Chrome's **Exit** or **Quit** command to close every Chrome window and terminate the browser. Reopen the same profile and the popup. It should stay disconnected with no authorization window. In the checks below, use this same full exit when restarting Chrome.[m
+[32m+[m[32m2. Connect interactively as A again, select the authorized development repository, and check **Automatically restore GitHub session**. Close and reopen the popup to confirm the checkbox is saved. Restart Chrome while A is still signed into GitHub. Open the popup and check whether it connects as A without a window and restores the selected repository. In the service worker DevTools **Network** panel, filter on `127.0.0.1:43127` and reopen the popup while the extension session is usable. Expect no new `/github/start` or `/github/exchange` request. Close DevTools before testing worker suspension or restarting Chrome.[m
+[32m+[m[32m3. Leave the opt-in enabled, sign out of GitHub in Chrome, and restart. Open the popup and confirm that restoration stops without a login window. Verify that **Connect GitHub** is available. Reopen the popup and, after closing worker DevTools and letting the worker go idle, open it again. Expect zero additional authorization attempts in that browser session. Connect as A explicitly before continuing.[m
+[32m+[m[32m4. Leave the opt-in enabled for A. If a second approved test account is available, sign out of A on GitHub and sign into account B only. Restart and open the popup. If GitHub silently authorizes B, expect **GitHub account mismatch. Please verify your account and try again.** Check that the popup reveals neither identity nor repository or queue details and that neither test repository received a commit. If GitHub stops before returning a token, use the automated mismatch test or run the development probe with an intentionally incorrect expected ID.[m
+[32m+[m[32m5. With A reconnected and opted in, restart Chrome and stop the backend before opening the popup. Confirm the backend error and absence of a login window. Start the backend, reopen the popup, and confirm it still offers **Connect GitHub** without repeating the silent request. Click **Connect GitHub** to recover explicitly.[m
+[32m+[m[32m6. As A, verify the checkbox is enabled, then click **Disconnect locally**. If a restore is already underway and the popup shows **Restoring GitHub session…**, you can click **Disconnect locally** there as well. Reopen the popup, then restart while A is signed into GitHub. Both checks should leave the extension disconnected. Reconnect interactively and verify the checkbox is off and the original repository and queue are still available. If you connect as B, verify that B starts with the checkbox off and cannot see A's queue entries.[m
+[32m+[m[32m7. To verify synchronization, pause the [development test repository queue](#test-the-persistent-queue-in-chrome), queue one unused sample, opt in for A, and restart. After a successful restore, check that the sample is still pending, synchronization is paused, and the repository head is unchanged. Click **Resume synchronization** and confirm any saved deadline is honored and the sample syncs once to the original repository. Review the commit and confirm personal notes are intact. If a pending reference update already exists, verify its prior outcome before expecting any new write.[m
+[32m+[m
+[32m+[m[32mThe project owner previously observed successful silent authorization with an existing GitHub browser session and after restarting Chrome. The probe rejected an incorrect expected account, created no extension session, and handled backend unavailability. Those are live observations of the probe. Signed-out behavior, explicit disconnect, and synchronization regression checks for this phase still need live Chrome verification. Automated tests mock Chrome and GitHub, including exchanges and repository requests. [Probe observations](SILENT-AUTHENTICATION.md#observations)[m
+[32m+[m
+ ## Test repository selection in Chrome[m
+ [m
+ 1. Reload the unpacked extension and connect GitHub. In the development App installation settings, limit Leet2Git Sync to `Arif-kemal/Leet2Git-Test` for the manual test and confirm the installation has Contents read and write access.[m
+[1mdiff --git a/docs/ROADMAP.md b/docs/ROADMAP.md[m
+[1mindex dea28a7..7bca87d 100644[m
+[1m--- a/docs/ROADMAP.md[m
+[1m+++ b/docs/ROADMAP.md[m
+[36m@@ -15,6 +15,12 @@[m [mFuture synchronization work follows the existing submission rules, caching and p[m
+ - Let users create a public or private repository from Leet2Git. Suggest `Leet2Git` as the repository name and allow a custom name.[m
+ - Remember the selected repository locally for future synchronizations.[m
+ [m
+[32m+[m[32m### GitHub authentication[m
+[32m+[m
+[32m+[m[32m- Phase 3.6.0 evaluated silent OAuth authorization in Chrome. Phase 3.6.1 added internal token lifecycle validation and rotation coordination. [Probe observations](SILENT-AUTHENTICATION.md#observations) · [Token lifecycle](TOKEN-LIFECYCLE.md)[m
+[32m+[m[32m- Phase 3.6.2 adds opt-in restoration for the last interactively verified account when the popup finds no usable session. Credentials remain in trusted browser session storage. The owner's live probe observations and the pending signed-out, disconnect, and synchronization checks are recorded in the [Chrome walkthrough](AUTHENTICATION.md#test-automatic-restoration-in-chrome).[m
+[32m+[m[32m- Future work includes the minimal stateless Cloudflare Worker for OAuth with PKCE, a production review of refresh and revocation, and a separate evaluation of whether queue events should initiate restoration.[m
+[32m+[m
+ ## Submission management[m
+ [m
+ Synchronize each problem and language independently. Retain the newest accepted submission when one exists and the newest completed failure otherwise. Track the latest outcome and latest unsuccessful outcome separately from the retained solution. Sort by the UTC submission timestamp first. For equal timestamps, order IDs lexicographically as a stable tie-breaker. The ID order carries no timing information.[m
+[1mdiff --git a/docs/SILENT-AUTHENTICATION.md b/docs/SILENT-AUTHENTICATION.md[m
+[1mindex b2a0d87..c610b86 100644[m
+[1m--- a/docs/SILENT-AUTHENTICATION.md[m
+[1m+++ b/docs/SILENT-AUTHENTICATION.md[m
+[36m@@ -4,26 +4,27 @@[m [mThe production direction remains OAuth with PKCE and a minimal stateless Cloudfl[m
+ [m
+ The probe runs only when clicked in an unpacked extension. It passes `interactive: false` and uses Chrome's default page-load behavior. Chrome can return an immediate callback without showing a window. A loaded sign-in, consent, or account picker page can end the attempt. GitHub documents an account picker for multiple signed-in accounts and a `prompt=select_account` option to force it. The probe sends the existing documented OAuth parameters. [Chrome Identity API](https://developer.chrome.com/docs/extensions/reference/api/identity#type-WebAuthFlowDetails), [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-web-application-flow-to-generate-a-user-access-token)[m
+ [m
+[31m-The expected identity is the numeric GitHub user ID entered for the run. The probe reports the verified identity, discards the token, and leaves session storage and the synchronization queue alone. A successful exchange can still issue an expiring token on GitHub. An unsuccessful Chrome navigation has a generic result because the probe cannot reliably tell sign-in, consent, account selection, and load failures apart. **Connect GitHub** remains the explicit way to establish a session.[m
+[32m+[m[32mThe expected identity is the numeric GitHub user ID entered for the run. The probe reports the verified identity on a match, discards the token, and leaves session storage and the synchronization queue alone. A mismatch produces a generic error with no account details. A successful exchange can still issue an expiring token on GitHub. An unsuccessful Chrome navigation has a generic result because the probe cannot reliably tell sign-in, consent, account selection, and load failures apart. [Opt-in session restoration](AUTHENTICATION.md#automatic-github-session-restoration)[m
+ [m
+ ## Observations[m
+ [m
+ - **Native Chrome 158.0.8127.36, live GitHub.** In a disposable, signed-out profile, the configured local backend started the flow and Chrome stopped it with no sign-in window or saved extension session.[m
+ - **Native Chrome with a controlled provider.** A local HTTP redirect completed non-interactively. A local page that finished loading without a redirect was rejected. Neither case created a window. Injecting a connection refusal for the backend start request produced the backend-unavailable result with no window or saved session.[m
+[31m-- **Mocked Chrome and GitHub.** Tests exercised the immediate callback for an already authorized account, empty storage, explicit disconnect, sign-in and consent requirements, account selection, mismatched identity, callback integrity, backend failure, and queue isolation. Mocked success verifies the extension path. The disposable automation lost access to the unpacked extension on relaunch. Live signed-in, restart, consent, and multiple-account outcomes still need the Chrome checks below. Chrome documents that a restart clears `storage.session`. [Chrome storage areas](https://developer.chrome.com/docs/extensions/reference/api/storage#storage-areas)[m
+[32m+[m[32m- **Project owner's live Chrome checks.** Silent authorization succeeded with an existing GitHub browser session and after restarting Chrome. The probe rejected an incorrect expected account ID, left the extension disconnected when run without an extension session, and handled backend unavailability. Signed-out, explicit disconnect, and synchronization regression checks for Phase 3.6.2 remain pending.[m
+[32m+[m[32m- **Mocked Chrome and GitHub.** Tests exercised the immediate callback for an already authorized account, empty storage, explicit disconnect, sign-in and consent requirements, account selection, mismatched identity, callback integrity, backend failure, and queue isolation. The earlier disposable automation lost access to the unpacked extension on relaunch. Chrome documents that a restart clears `storage.session`. [Chrome storage areas](https://developer.chrome.com/docs/extensions/reference/api/storage#storage-areas)[m
+ [m
+[31m-Treat silent authorization as a possible recovery path when GitHub can immediately redirect. The signed-in cases below determine whether it is reliable enough for any production recovery use. Account selection and consent still need an explicit connection path.[m
+[32m+[m[32mTreat silent authorization as best-effort recovery when GitHub can immediately redirect. Account selection and consent can require an explicit connection. [Manual restoration checks](AUTHENTICATION.md#test-automatic-restoration-in-chrome)[m
+ [m
+ The Phase 3.6.1 review preserved the probe and its session and queue checks. It still shares one outstanding local backend attempt with other development authorizations. Worker-local serialization protects one running profile, and a second profile can supersede its pending attempt. Test serially and retry the probe explicitly if an attempt is superseded. [Token lifecycle review](TOKEN-LIFECYCLE.md#silent-authorization-and-manual-chrome-checks)[m
+ [m
+ ## Manual Chrome checks[m
+ [m
+[31m-1. Use a separate Chrome profile and the development GitHub App. Follow [local backend setup](AUTHENTICATION.md#start-the-backend), load the checkout unpacked in `chrome://extensions`, and verify that the App callback and backend match the displayed extension ID. Keep the synchronization queue empty or pause it before testing with an existing queue. Run one authorization at a time against the local backend.[m
+[32m+[m[32m1. Use a separate Chrome profile and the development GitHub App. Follow the [local backend setup](AUTHENTICATION.md#start-the-backend), load the checkout unpacked in `chrome://extensions`, and verify that the App callback and backend match the displayed extension ID. Leave **Automatically restore GitHub session** unchecked for the probe checks. Keep the synchronization queue empty or pause it before testing with an existing queue. Run one authorization at a time against the local backend.[m
+ 2. In a normal GitHub tab, look up each test account at `https://api.github.com/users/LOGIN`. Copy only the numeric `id`. In the Leet2Git popup, expand **Silent authorization test (development)**, enter the account's **Expected GitHub user ID**, and click **Test silent authorization**. For every case, record the status and whether a login window opened. The probe should leave the connection and queue in their previous states. [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user)[m
+ 3. To confirm that the session is empty without displaying credential values, use **Inspect views → service worker** on `chrome://extensions` and evaluate the expression below. Close DevTools before the restart check.[m
+ [m
+ ```js[m
+[31m-Object.hasOwn(await chrome.storage.session.get("githubSession"),"githubSession")[m
+[32m+[m[32mBoolean((await chrome.storage.session.get("githubSession")).githubSession)[m
+ ```[m
+ [m
+ | Condition | Steps | What to check |[m
+[36m@@ -34,7 +35,7 @@[m [mObject.hasOwn(await chrome.storage.session.get("githubSession"),"githubSession")[m
+ | App not authorized | Sign into a test account that has never authorized the development App. Confirm under **GitHub Settings → Applications → Authorized GitHub Apps** that the App is absent. Run the probe for that account. | Record the outcome without granting access. |[m
+ | Interaction required | With the extension disconnected, use the preceding unapproved account to run the probe first. Then explicitly click **Connect GitHub** to confirm that GitHub presents consent. Cancel the interactive attempt before approving. | The probe ends without a window. Only the separate **Connect GitHub** click opens the consent flow. |[m
+ | Multiple GitHub accounts | Sign into two GitHub accounts in the same profile using **Switch account → Add account**. Enter the intended account's ID and run the probe. | Record whether Chrome stops or GitHub returns an account. The probe requires a verified match to report success. |[m
+[31m-| Returned account differs | In a profile where the first case succeeds, leave that GitHub account signed in and enter a different test account's numeric ID. Run the probe again. | The popup reports the returned account and expected ID. If the first case cannot complete silently, use the mocked mismatch test. |[m
+[32m+[m[32m| Returned account differs | In a profile where the first case succeeds, leave that GitHub account signed in and enter a different test account's numeric ID. Run the probe again. | The popup shows **GitHub account mismatch. Please verify your account and try again.** If the first case cannot complete silently, use the mocked mismatch test. |[m
+ | Backend unavailable | Stop the backend you started with Ctrl+C, run the probe, then restart the backend. | The popup reports that the local backend did not respond. Chrome opens no authorization window. |[m
+ | Explicit disconnect | With an active extension session, click **Disconnect locally**, then close and reopen the popup. Confirm it stays disconnected. Click the probe manually and check the main connection status again. | Opening the popup starts no authorization. Even a successful probe leaves the extension disconnected. |[m
+ [m
+[1mdiff --git a/docs/TOKEN-LIFECYCLE.md b/docs/TOKEN-LIFECYCLE.md[m
+[1mindex 3d8cdeb..96c7559 100644[m
+[1m--- a/docs/TOKEN-LIFECYCLE.md[m
+[1m+++ b/docs/TOKEN-LIFECYCLE.md[m
+[36m@@ -56,7 +56,7 @@[m [mFor planned App secret rotation, generate a replacement, deploy it through the b[m
+ [m
+ The unpacked-only probe still needs an explicit popup click. It shares state, PKCE, redirect validation, token exchange, and `GET /user` verification with regular authorization, passes `interactive: false`, checks the expected numeric user ID, and discards the response credentials. It neither replaces the active session nor wakes the queue, and a locally disconnected account stays disconnected. The local development backend supports a single pending attempt per process, so run authorization tests serially. Chrome can stop at a page that needs interaction without identifying the cause, and a completed probe may have issued a new expiring token upstream. [Chrome Identity non-interactive flow](https://developer.chrome.com/docs/extensions/reference/api/identity#type-WebAuthFlowDetails)[m
+ [m
+[31m-Phase 3.6.0 observed a signed-out stop without an interactive window in disposable Chrome, a controlled redirect that completed, and an injected backend connection refusal. The owner has yet to verify signed-in authorization, consent, multiple accounts, or the browser restart path with their account. Mocked success establishes the extension's code path only. Production session restoration remains a separate design decision. [Phase 3.6.0 observations and full case matrix](SILENT-AUTHENTICATION.md#observations)[m
+[32m+[m[32mPhase 3.6.0 observed a signed-out stop without an interactive window in disposable Chrome, a controlled redirect that completed, and an injected backend connection refusal. The owner later observed signed-in probe success before and after browser restart, account mismatch rejection, probe isolation, and backend failure handling. Phase 3.6.2 adds opt-in session restoration through fresh silent OAuth. Production refresh and revocation remain future work. [Probe results](SILENT-AUTHENTICATION.md#observations) · [Session restoration checks](AUTHENTICATION.md#test-automatic-restoration-in-chrome)[m
+ [m
+ 1. Use a separate Chrome profile with the development App. Start the [local backend](AUTHENTICATION.md#start-the-backend) using your private development settings. At `chrome://extensions`, enable **Developer mode**, load the checkout unpacked, and confirm that the App and backend use that extension ID's exact callback. Keep the queue empty or paused throughout these checks.[m
+ 2. Click **Connect GitHub**, complete application authorization, and confirm the popup shows the expected GitHub username. To check the session without printing credentials, open the extension service worker inspector at `chrome://extensions` and evaluate the expression below. It should report a present session and no refresh token. Close the inspector before restarting Chrome.[m
+[36m@@ -69,6 +69,6 @@[m [mPhase 3.6.0 observed a signed-out stop without an interactive window in disposab[m
+    ```[m
+ [m
+ 3. With an existing paused development queue, click **Disconnect locally** and reopen the popup. Confirm **GitHub not connected** and the same pending count. Run the storage check again and confirm the session is absent. Reconnect the original account and verify the original paused queue is visible. A different account should receive none of its entries or repository selection.[m
+[31m-4. Use Chrome's **Exit** command while GitHub is signed in, then reopen the same profile and verify the session is absent. Follow all [silent probe checks](SILENT-AUTHENTICATION.md#manual-chrome-checks), including the already authorized, restart, signed-out, consent, multiple-account, account mismatch, backend unavailable, and explicit disconnect cases. The probe should preserve the connection and queue and open no sign-in window. Record only the case, visible result, and whether a window appeared.[m
+[32m+[m[32m4. Leave **Automatically restore GitHub session** unchecked for the probe checks. Use Chrome's **Exit** command while GitHub is signed in, then reopen the same profile and verify the session is absent. Follow all [silent probe checks](SILENT-AUTHENTICATION.md#manual-chrome-checks), including the already authorized, restart, signed-out, consent, multiple-account, account mismatch, backend unavailable, and explicit disconnect cases. The probe should preserve the connection and queue and open no sign-in window. Record only the case, visible result, and whether a window appeared.[m
+ [m
+ The development popup has no refresh control or refresh route. Run the automated tests for rotation, concurrency, and failure classification. [Run automated tests](AUTHENTICATION.md#run-automated-tests)[m
+[1mdiff --git a/src/background/service-worker.js b/src/background/service-worker.js[m
+[1mindex b1fd405..f430b55 100644[m
+[1m--- a/src/background/service-worker.js[m
+[1m+++ b/src/background/service-worker.js[m
+[36m@@ -8,20 +8,26 @@[m [mimport {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from[m
+ import {createStatisticsRecorder} from "./statistics-recorder.js";[m
+ import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";[m
+ import {[m
+[31m-    clearGitHubSession,readAutomaticSyncPaused,readGitHubSession,readLearningNotesEnabled,readReadmeIndexSetting,readSelectedRepository,[m
+[31m-    restrictRepositoryStorage,restrictSessionStorage,saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository[m
+[32m+[m[32m    beginGitHubDisconnect,clearGitHubRestoration,clearGitHubSession,finishGitHubDisconnect,markGitHubRestorationAttempt,[m
+[32m+[m[32m    readAutomaticSyncPaused,readGitHubRestoration,readGitHubRestorationAttempt,readGitHubSession,readLearningNotesEnabled,[m
+[32m+[m[32m    readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,restrictSessionStorage,saveGitHubRestoration,[m
+[32m+[m[32m    saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository[m
+ } from "../storage/storage.js";[m
+ import {enqueueSync,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";[m
+ [m
+ const repositoryActions=["github.repositories","github.refreshRepositories","github.selectRepository","github.createRepository"];[m
+ const accountChanged="Your GitHub account changed. Reopen the popup and refresh repositories.";[m
+[32m+[m[32mconst accountMismatch="GitHub account mismatch. Please verify your account and try again.";[m
+[32m+[m[32mconst reconnectRequired="Automatic GitHub session restoration stopped. Connect GitHub to try again.";[m
+[32m+[m[32mconst disconnectUnconfirmed="Leet2Git could not confirm a lasting disconnect. Try disconnecting again.";[m
+ const creationOutcomeUnknown="The repository may already exist. Refresh repositories and check GitHub before trying to create it again.";[m
+ const sampleRepository="Arif-kemal/Leet2Git-Creation-Test";[m
+ const syncSelectionChanged="The selected repository changed. Refresh repositories and select the test repository again.";[m
+ let storageReady;[m
+ let repositoryStorageReady;[m
+ let currentAction;[m
+[31m-let silentAuthorizationProbe;[m
+[32m+[m[32mlet authorization;[m
+[32m+[m[32mlet restorationSetting;[m
+ let creationPending=false;[m
+ let verifiedAt;[m
+ let lastError;[m
+[36m@@ -47,6 +53,10 @@[m [mfunction disconnected(){[m
+ [m
+ async function forgetSession(){[m
+     await clearGitHubSession();[m
+[32m+[m[32m    clearSessionCaches();[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction clearSessionCaches(){[m
+     verifiedAt=undefined;[m
+     repositoryCache=undefined;[m
+     objectCache.clear();[m
+[36m@@ -124,44 +134,182 @@[m [masync function readValidSession(allowReconnect=false){[m
+     return session;[m
+ }[m
+ [m
+[31m-async function updateConnection(action){[m
+[32m+[m[32masync function getRestorationSetting(){[m
+[32m+[m[32m    restorationSetting??=prepareRepositoryStorage().then(readGitHubRestoration).catch((error)=>{[m
+[32m+[m[32m        restorationSetting=undefined;[m
+[32m+[m[32m        throw error;[m
+[32m+[m[32m    });[m
+[32m+[m[32m    return restorationSetting;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function rememberRestorationSetting(setting){[m
+[32m+[m[32m    await prepareRepositoryStorage();[m
+[32m+[m[32m    restorationSetting=undefined;[m
+[32m+[m[32m    if(setting){[m
+[32m+[m[32m        await saveGitHubRestoration(setting);[m
+[32m+[m[32m    }else{[m
+[32m+[m[32m        await clearGitHubRestoration();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    restorationSetting=Promise.resolve(setting);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function setSessionRestoration({enabled,username}){[m
+     await prepareSessionStorage();[m
+[31m-    if(action==="github.disconnect"){[m
+[32m+[m[32m    const session=await readValidSession();[m
+[32m+[m[32m    const setting=await getRestorationSetting();[m
+[32m+[m[32m    if(!session || session.user.login!==username || setting?.accountId!==session.user.id){[m
+[32m+[m[32m        return {message:"Connect GitHub again before changing automatic restoration."};[m
+[32m+[m[32m    }[m
+[32m+[m[32m    await rememberRestorationSetting({accountId:setting.accountId,enabled});[m
+[32m+[m[32m    return {restorationEnabled:enabled};[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction startAuthorization(options){[m
+[32m+[m[32m    authorization=authorizeGitHub(options).finally(()=>{authorization=undefined;});[m
+[32m+[m[32m    return authorization;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function waitForAuthorization(work,signal){[m
+[32m+[m[32m    let abort;[m
+[32m+[m[32m    const canceled=new Promise((resolve,reject)=>{[m
+[32m+[m[32m        abort=()=>reject(signal.reason);[m
+[32m+[m[32m        if(signal.aborted){[m
+[32m+[m[32m            abort();[m
+[32m+[m[32m        }else{[m
+[32m+[m[32m            signal.addEventListener("abort",abort,{once:true});[m
+[32m+[m[32m        }[m
+[32m+[m[32m    });[m
+[32m+[m[32m    try{[m
+[32m+[m[32m        return await Promise.race([work,canceled]);[m
+[32m+[m[32m    }finally{[m
+[32m+[m[32m        signal.removeEventListener("abort",abort);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function installSession(session,operation,interactive=false){[m
+[32m+[m[32m    const {signal}=operation.controller;[m
+[32m+[m[32m    signal.throwIfAborted();[m
+[32m+[m[32m    if(session.expiresAt<=Date.now()){[m
+[32m+[m[32m        throw new GitHubAuthError("Your GitHub connection expired. Try connecting again.");[m
+[32m+[m[32m    }[m
+[32m+[m[32m    await saveGitHubSession(session,interactive);[m
+[32m+[m[32m    if(signal.aborted){[m
+         await forgetSession();[m
+[31m-        return {state:"disconnected"};[m
+[32m+[m[32m        signal.throwIfAborted();[m
+     }[m
+[32m+[m[32m    clearSessionCaches();[m
+[32m+[m[32m    verifiedAt=Date.now();[m
+[32m+[m[32m    operation.authenticatedAccountId=session.user.id;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction reconnectStatus(message){[m
+[32m+[m[32m    return {state:"error",canDisconnect:true,canReconnect:true,message};[m
+[32m+[m[32m}[m
+ [m
+[31m-    const session=await readValidSession(action==="github.connect");[m
+[31m-    if(session){[m
+[31m-        return verifySession(session);[m
+[32m+[m[32masync function restoreSession(operation,previousError){[m
+[32m+[m[32m    const {signal}=operation.controller;[m
+[32m+[m[32m    const setting=await getRestorationSetting();[m
+[32m+[m[32m    if(authorization || signal.aborted){[m
+[32m+[m[32m        return disconnected();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    const attempted=setting?await readGitHubRestorationAttempt():undefined;[m
+[32m+[m[32m    if(attempted==="disconnecting"){[m
+[32m+[m[32m        return reconnectStatus(disconnectUnconfirmed);[m
+     }[m
+[31m-    if(action==="github.status"){[m
+[32m+[m[32m    if(!setting?.enabled){[m
+[32m+[m[32m        if(previousError){[m
+[32m+[m[32m            throw previousError;[m
+[32m+[m[32m        }[m
+         return disconnected();[m
+     }[m
+[31m-    const authorized=await authorizeGitHub();[m
+[31m-    await saveGitHubSession(authorized);[m
+[31m-    repositoryCache=undefined;[m
+[31m-    objectCache.clear();[m
+[31m-    verifiedAt=Date.now();[m
+[31m-    return connected(authorized.user);[m
+[32m+[m[32m    operation.restoring=true;[m
+[32m+[m[32m    if(attempted!==undefined && attempted!==false){[m
+[32m+[m[32m        return reconnectStatus(lastError??reconnectRequired);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    //consume the attempt before contacting the backend so a stopped worker cannot replay it[m
+[32m+[m[32m    signal.throwIfAborted();[m
+[32m+[m[32m    const attemptId=crypto.randomUUID();[m
+[32m+[m[32m    await markGitHubRestorationAttempt(attemptId);[m
+[32m+[m[32m    signal.throwIfAborted();[m
+[32m+[m[32m    chrome.runtime.sendMessage("github.restoringSession").catch(()=>{});[m
+[32m+[m[32m    const session=await waitForAuthorization(startAuthorization({interactive:false,signal}),signal);[m
+[32m+[m[32m    if(session.user.id!==setting.accountId){[m
+[32m+[m[32m        throw new GitHubAuthError(accountMismatch);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    const [current,activeSession,activeAttempt]=await Promise.all([[m
+[32m+[m[32m        readGitHubRestoration(),readGitHubSession(),readGitHubRestorationAttempt()[m
+[32m+[m[32m    ]);[m
+[32m+[m[32m    if(current?.accountId!==setting.accountId || !current.enabled || activeSession || activeAttempt!==attemptId){[m
+[32m+[m[32m        return disconnected();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    await installSession(session,operation);[m
+[32m+[m[32m    return {...connected(session.user),restorationEnabled:true};[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function updateConnection(operation){[m
+[32m+[m[32m    const {name:action,controller}=operation;[m
+[32m+[m[32m    await prepareSessionStorage();[m
+[32m+[m[32m    if(action==="github.disconnect"){[m
+[32m+[m[32m        await beginGitHubDisconnect();[m
+[32m+[m[32m        clearSessionCaches();[m
+[32m+[m[32m        await rememberRestorationSetting();[m
+[32m+[m[32m        await finishGitHubDisconnect();[m
+[32m+[m[32m        return {state:"disconnected"};[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    const interactive=action==="github.connect";[m
+[32m+[m[32m    let previousError;[m
+[32m+[m[32m    try{[m
+[32m+[m[32m        const session=await readValidSession(interactive);[m
+[32m+[m[32m        if(session){[m
+[32m+[m[32m            const status=await verifySession(session);[m
+[32m+[m[32m            if(status.state!=="connected"){[m
+[32m+[m[32m                return status;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            const setting=await getRestorationSetting().catch(()=>undefined);[m
+[32m+[m[32m            if(interactive && !controller.signal.aborted){[m
+[32m+[m[32m                operation.authenticatedAccountId=session.user.id;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            return setting?.accountId===session.user.id?{...status,restorationEnabled:setting.enabled}:status;[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }catch(error){[m
+[32m+[m[32m        if(interactive || !(error instanceof GitHubAuthError)){[m
+[32m+[m[32m            throw error;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        previousError=error;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if(!interactive){[m
+[32m+[m[32m        return restoreSession(operation,previousError);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    const {signal}=controller;[m
+[32m+[m[32m    if(authorization){[m
+[32m+[m[32m        //allow the backend's single active attempt to finish before starting another[m
+[32m+[m[32m        await waitForAuthorization(authorization.catch(()=>{}),signal);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    signal.throwIfAborted();[m
+[32m+[m[32m    const authorized=await waitForAuthorization(startAuthorization({signal}),signal);[m
+[32m+[m[32m    const previous=await getRestorationSetting();[m
+[32m+[m[32m    signal.throwIfAborted();[m
+[32m+[m[32m    const enabled=previous?.accountId===authorized.user.id && previous.enabled;[m
+[32m+[m[32m    await rememberRestorationSetting({accountId:authorized.user.id,enabled});[m
+[32m+[m[32m    await installSession(authorized,operation,true);[m
+[32m+[m[32m    return {...connected(authorized.user),restorationEnabled:enabled};[m
+ }[m
+ [m
+ async function testSilentAuthorization(expectedAccountId){[m
+     if(!await isDevelopmentInstallation()){[m
+         return {state:"unavailable",message:"Silent authorization testing is available in unpacked development installations only."};[m
+     }[m
+[31m-    if(silentAuthorizationProbe || currentAction?.name==="github.connect"){[m
+[32m+[m[32m    if(authorization || ["github.connect","github.status","github.disconnect"].includes(currentAction?.name)){[m
+         return {state:"busy",message:"Wait for the current GitHub authorization to finish."};[m
+     }[m
+     //keep the probe result separate from the connection and queue[m
+[31m-    silentAuthorizationProbe=authorizeGitHub({interactive:false}).then(({user})=>{[m
+[32m+[m[32m    return startAuthorization({interactive:false}).then(({user})=>{[m
+         if(user.id!==expectedAccountId){[m
+[31m-            return {state:"accountMismatch",message:`GitHub returned ${user.login} (ID ${user.id}). Expected ID ${expectedAccountId}.`};[m
+[32m+[m[32m            return {state:"accountMismatch",message:accountMismatch};[m
+         }[m
+         return {state:"authorized",message:`Silent authorization succeeded for ${user.login}. The probe discarded the token.`};[m
+[31m-    },(error)=>({state:"failed",message:error instanceof GitHubAuthError?error.message:"The silent authorization test could not finish."}))[m
+[31m-        .finally(()=>{silentAuthorizationProbe=undefined;});[m
+[31m-    return silentAuthorizationProbe;[m
+[32m+[m[32m    },(error)=>({state:"failed",message:error instanceof GitHubAuthError?error.message:"The silent authorization test could not finish."}));[m
+ }[m
+ [m
+ async function loadRepositories(session,operation){[m
+[36m@@ -517,27 +665,27 @@[m [masync function executeSyncEntry({entry,pending}){[m
+ }[m
+ [m
+ function runAction(action,input){[m
+[31m-    if(action==="github.connect" && silentAuthorizationProbe){[m
+[31m-        //the local backend keeps one active authorization attempt[m
+[31m-        return silentAuthorizationProbe.then(()=>runAction(action,input));[m
+[31m-    }[m
+     const selection=action==="github.selectRepository"?input:undefined;[m
+     const creation=action==="github.createRepository"?input:undefined;[m
+     const queueAttempt=action==="github.processSyncEntry";[m
+     const settlingIndex=action==="github.settleSyncIndex";[m
+     const queueAction=queueAttempt || settlingIndex;[m
+[32m+[m[32m    const settingRestoration=action==="github.setSessionRestoration";[m
+     const settingIndex=action==="github.setReadmeIndex";[m
+     const settingNotes=action==="github.setLearningNotes";[m
+     const openingNotes=action==="github.openSampleNotes";[m
+     const notesAction=settingNotes || openingNotes;[m
+[31m-    const repositoryAction=queueAction || settingIndex || notesAction || repositoryActions.includes(action);[m
+[32m+[m[32m    const repositoryAction=queueAction || settingRestoration || settingIndex || notesAction || repositoryActions.includes(action);[m
+     if(currentAction){[m
+[32m+[m[32m        if(action==="github.disconnect" || (action==="github.connect" && currentAction.name==="github.status")){[m
+[32m+[m[32m            currentAction.controller?.abort();[m
+[32m+[m[32m        }[m
+         if(action==="github.status" && currentAction.name==="github.connect"){[m
+             return Promise.resolve({state:"connecting"});[m
+         }[m
+         const sameSelection=selection?.repositoryId===currentAction.selection?.repositoryId &&[m
+             selection?.accountId===currentAction.selection?.accountId;[m
+[31m-        if((!settingIndex && !notesAction && action===currentAction.name && sameSelection) ||[m
+[32m+[m[32m        if((!settingRestoration && !settingIndex && !notesAction && action===currentAction.name && sameSelection) ||[m
+             (action==="github.status" && !currentAction.repositoryAction) ||[m
+             (action==="github.repositories" && currentAction.name==="github.refreshRepositories")){[m
+             return currentAction.result;[m
+[36m@@ -550,13 +698,28 @@[m [mfunction runAction(action,input){[m
+     }[m
+ [m
+     const operation={name:action,selection,creation,repositoryAction};[m
+[32m+[m[32m    if(action==="github.status" || action==="github.connect"){[m
+[32m+[m[32m        operation.controller=new AbortController();[m
+[32m+[m[32m    }[m
+     const work=queueAttempt?executeSyncEntry(input):settlingIndex?settleIndexState(input.repositoryId,input.pending).then(()=>({})):[m
+[32m+[m[32m        settingRestoration?setSessionRestoration(input):[m
+         settingIndex?setReadmeIndex(input):settingNotes?setLearningNotes(input):openingNotes?openSampleNotes(input):[m
+[31m-        repositoryAction?updateRepositories(operation):updateConnection(action);[m
+[32m+[m[32m        repositoryAction?updateRepositories(operation):updateConnection(operation);[m
+     operation.result=work.catch((error)=>{[m
+[32m+[m[32m        if(operation.controller?.signal.aborted){[m
+[32m+[m[32m            return {state:"disconnected"};[m
+[32m+[m[32m        }[m
+         if(queueAction){[m
+             return {queueError:error};[m
+         }[m
+[32m+[m[32m        if(settingRestoration){[m
+[32m+[m[32m            return {message:"Leet2Git could not save the automatic restoration setting. Try again."};[m
+[32m+[m[32m        }[m
+[32m+[m[32m        if(action==="github.disconnect" || operation.restoring){[m
+[32m+[m[32m            lastError=action==="github.disconnect"?disconnectUnconfirmed:[m
+[32m+[m[32m                error instanceof GitHubAuthError?error.message:reconnectRequired;[m
+[32m+[m[32m            return reconnectStatus(lastError);[m
+[32m+[m[32m        }[m
+         if(settingIndex){[m
+             return {message:error instanceof GitHubAuthError?error.message:"Leet2Git could not save the README indexing setting. Try again."};[m
+         }[m
+[36m@@ -594,11 +757,12 @@[m [mfunction runAction(action,input){[m
+             lastError=undefined;[m
+         }[m
+         currentAction=undefined;[m
+[31m-        if((!repositoryAction && action!=="github.status") || (status.connection?.state==="error" && !status.connection.canDisconnect)){[m
+[32m+[m[32m        if(action==="github.connect" || (action==="github.disconnect" && status.state==="disconnected") ||[m
+[32m+[m[32m            (status.connection?.state==="error" && !status.connection.canDisconnect)){[m
+             chrome.runtime.sendMessage("github.statusChanged").catch(()=>{});[m
+         }[m
+[31m-        if(action==="github.connect" && status.state==="connected"){[m
+[31m-            void processor.resumeAuthentication().catch(()=>{});[m
+[32m+[m[32m        if(operation.authenticatedAccountId && !operation.controller.signal.aborted){[m
+[32m+[m[32m            void processor.resumeAuthentication(operation.authenticatedAccountId).catch(()=>{});[m
+         }else if(action==="github.disconnect" || action==="github.selectRepository" || action==="github.createRepository"){[m
+             queueChanged();[m
+             void processor.restore().catch(()=>{});[m
+[36m@@ -654,6 +818,14 @@[m [mchrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{[m
+             .then(sendResponse);[m
+         return true;[m
+     }[m
+[32m+[m[32m    if(action==="github.setSessionRestoration"){[m
+[32m+[m[32m        const {enabled,username}=message;[m
+[32m+[m[32m        if(typeof enabled!=="boolean" || typeof username!=="string"){[m
+[32m+[m[32m            return;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        runAction(action,{enabled,username}).then(sendResponse);[m
+[32m+[m[32m        return true;[m
+[32m+[m[32m    }[m
+     if(message==="github.queueStatus"){[m
+         processor.status().catch(()=>({available:false})).then(sendResponse);[m
+         return true;[m
+[1mdiff --git a/src/background/sync-processor.js b/src/background/sync-processor.js[m
+[1mindex 4215e16..e25248d 100644[m
+[1m--- a/src/background/sync-processor.js[m
+[1m+++ b/src/background/sync-processor.js[m
+[36m@@ -328,11 +328,13 @@[m [mexport function createSyncProcessor({getScope,execute,settle,notify}){[m
+         }).then((ready)=>ready?wake():undefined);[m
+     }[m
+ [m
+[31m-    async function resumeAuthentication(){[m
+[32m+[m[32m    async function resumeAuthentication(accountId){[m
+         if(running){[m
+             await running;[m
+         }[m
+[31m-        const {accountId}=await getScope();[m
+[32m+[m[32m        if((await getScope()).accountId!==accountId){[m
+[32m+[m[32m            return;[m
+[32m+[m[32m        }[m
+         await resumeQueuedAuthentication(accountId);[m
+         notify();[m
+         return restore();[m
+[1mdiff --git a/src/github/auth.js b/src/github/auth.js[m
+[1mindex a048df4..83a7f3f 100644[m
+[1m--- a/src/github/auth.js[m
+[1m+++ b/src/github/auth.js[m
+[36m@@ -71,7 +71,7 @@[m [mexport function isGitHubUser(user){[m
+ export async function getGitHubUser(accessToken){[m
+     const user=await githubRequest("/user",{[m
+         headers:{Authorization:`Bearer ${accessToken}`},[m
+[31m-        cache:"no-store",[m
+[32m+[m[32m        cache:"no-store",redirect:"error",[m
+         signal:AbortSignal.timeout(8000),[m
+         classifyError:classifyRateLimit[m
+     });[m
+[36m@@ -81,13 +81,16 @@[m [mexport async function getGitHubUser(accessToken){[m
+     return {id:user.id,login:user.login};[m
+ }[m
+ [m
+[31m-export async function authorizeGitHub({interactive=true}={}){[m
+[32m+[m[32mexport async function authorizeGitHub({interactive=true,signal}={}){[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     const redirectUri=chrome.identity.getRedirectURL("github");[m
+     const state=randomOAuthValue();[m
+     const codeVerifier=randomOAuthValue();[m
+     const codeChallenge=await createPkceChallenge(codeVerifier);[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     const expiresAt=Date.now()+authorizationLifetime;[m
+     const start=await postToBackend("/github/start",{redirectUri,state,codeChallenge});[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     if(!isClientId(start?.clientId)){[m
+         throw new GitHubAuthError("The local authentication backend returned an invalid GitHub Client ID.");[m
+     }[m
+[36m@@ -108,11 +111,13 @@[m [mexport async function authorizeGitHub({interactive=true}={}){[m
+     }catch{[m
+         throw new GitHubAuthError(interactive?"GitHub sign-in was canceled or interrupted. Try connecting again.":silentFailure);[m
+     }[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     if(!interactive && !callbackUrl){[m
+         throw new GitHubAuthError(silentFailure);[m
+     }[m
+     const code=readAuthorizationCode(callbackUrl,{redirectUri,state,expiresAt});[m
+     const exchange=await postToBackend("/github/exchange",{redirectUri,state,code,codeVerifier});[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     if(!isGitHubUserToken(exchange?.accessToken) || !Number.isSafeInteger(exchange.expiresAt) || exchange.expiresAt<=Date.now()){[m
+         throw new GitHubAuthError("GitHub did not return a valid expiring token. Try connecting again.");[m
+     }[m
+[36m@@ -126,6 +131,7 @@[m [mexport async function authorizeGitHub({interactive=true}={}){[m
+         }[m
+         throw new GitHubAuthError("Your GitHub account could not be verified. Try connecting again.");[m
+     }[m
+[32m+[m[32m    signal?.throwIfAborted();[m
+     if(exchange.expiresAt<=Date.now()){[m
+         throw new GitHubAuthError("Your GitHub connection expired. Try connecting again.");[m
+     }[m
+[1mdiff --git a/src/github/repositories.js b/src/github/repositories.js[m
+[1mindex 7e5151d..c7de216 100644[m
+[1m--- a/src/github/repositories.js[m
+[1m+++ b/src/github/repositories.js[m
+[36m@@ -132,7 +132,7 @@[m [masync function listInstallationRepositories(installationId,options){[m
+ export async function listWritableRepositories(accessToken){[m
+     const options={[m
+         headers:{Authorization:`Bearer ${accessToken}`},[m
+[31m-        cache:"no-store",[m
+[32m+[m[32m        cache:"no-store",redirect:"error",[m
+         signal:AbortSignal.timeout(20000),[m
+         includeHeaders:true,[m
+         classifyError:classifyRateLimit[m
+[1mdiff --git a/src/popup/popup.html b/src/popup/popup.html[m
+[1mindex a819c80..504e90b 100644[m
+[1m--- a/src/popup/popup.html[m
+[1m+++ b/src/popup/popup.html[m
+[36m@@ -12,6 +12,13 @@[m
+       <p id="github-status" role="status">Checking GitHub connection…</p>[m
+       <p id="github-error" role="alert" hidden></p>[m
+       <button id="github-connect" type="button" disabled>Connect GitHub</button>[m
+[32m+[m[32m      <div id="github-session-restoration" hidden>[m
+[32m+[m[32m        <label>[m
+[32m+[m[32m          <input id="github-restore-session" type="checkbox" aria-describedby="github-restore-session-status">[m
+[32m+[m[32m          Automatically restore GitHub session[m
+[32m+[m[32m        </label>[m
+[32m+[m[32m        <p id="github-restore-session-status" role="status" hidden></p>[m
+[32m+[m[32m      </div>[m
+       <section id="github-repositories" aria-label="GitHub repositories" hidden>[m
+         <p id="github-selected-repository"></p>[m
+         <div role="status">[m
+[1mdiff --git a/src/popup/popup.js b/src/popup/popup.js[m
+[1mindex 961d4f1..c5e4c7a 100644[m
+[1m--- a/src/popup/popup.js[m
+[1m+++ b/src/popup/popup.js[m
+[36m@@ -4,6 +4,9 @@[m [mconst githubStatus=document.getElementById("github-status");[m
+ const githubError=document.getElementById("github-error");[m
+ const connectButton=document.getElementById("github-connect");[m
+ const disconnectButton=document.getElementById("github-disconnect");[m
+[32m+[m[32mconst restorationSetting=document.getElementById("github-session-restoration");[m
+[32m+[m[32mconst restorationCheckbox=document.getElementById("github-restore-session");[m
+[32m+[m[32mconst restorationStatus=document.getElementById("github-restore-session-status");[m
+ const silentAuthOptions=document.getElementById("github-silent-auth");[m
+ const silentAuthForm=document.getElementById("github-silent-auth-form");[m
+ const silentAuthAccount=document.getElementById("github-silent-auth-account");[m
+[36m@@ -59,6 +62,7 @@[m [mconst queueStateLabels=new Map([[m
+ ]);[m
+ let connectAction="github.connect";[m
+ let latestRequest=0;[m
+[32m+[m[32mlet checkingConnection=false;[m
+ let latestRepositoryRequest=0;[m
+ let latestQueueRequest=0;[m
+ let connectedUsername;[m
+[36m@@ -626,24 +630,30 @@[m [masync function updateRepositories(message){[m
+     }[m
+ }[m
+ [m
+[31m-function showConnection({state,username,message,canDisconnect}){[m
+[32m+[m[32mfunction showConnection({state,username,message,canDisconnect,canReconnect,restorationEnabled}){[m
+     const connected=state==="connected";[m
+     const connecting=state==="connecting";[m
+[32m+[m[32m    const retryStatus=canDisconnect && !canReconnect;[m
+     if(connected){[m
+         githubStatus.textContent=`GitHub connected as ${username}`;[m
+     }else if(connecting){[m
+         githubStatus.textContent="Connecting to GitHub…";[m
+     }else{[m
+[31m-        githubStatus.textContent=canDisconnect?"GitHub session saved locally":"GitHub not connected";[m
+[32m+[m[32m        githubStatus.textContent=retryStatus?"GitHub session saved locally":"GitHub not connected";[m
+     }[m
+     githubError.textContent=message??"";[m
+     githubError.hidden=!message;[m
+[31m-    connectAction=canDisconnect?"github.status":"github.connect";[m
+[31m-    connectButton.textContent=canDisconnect?"Try again":"Connect GitHub";[m
+[32m+[m[32m    connectAction=retryStatus?"github.status":"github.connect";[m
+[32m+[m[32m    connectButton.textContent=retryStatus?"Try again":"Connect GitHub";[m
+     connectButton.hidden=connected;[m
+     connectButton.disabled=connecting;[m
+     disconnectButton.hidden=!connected && !canDisconnect;[m
+     disconnectButton.disabled=false;[m
+[32m+[m[32m    restorationSetting.hidden=!connected || typeof restorationEnabled!=="boolean";[m
+[32m+[m[32m    restorationCheckbox.checked=restorationEnabled===true;[m
+[32m+[m[32m    restorationCheckbox.disabled=restorationSetting.hidden;[m
+[32m+[m[32m    restorationStatus.textContent="";[m
+[32m+[m[32m    restorationStatus.hidden=true;[m
+     const nextUsername=connected?username:undefined;[m
+     if(connectedUsername!==nextUsername){[m
+         repositoryAccountId=undefined;[m
+[36m@@ -666,6 +676,7 @@[m [mfunction showConnection({state,username,message,canDisconnect}){[m
+ [m
+ async function updateConnection(action){[m
+     const request=++latestRequest;[m
+[32m+[m[32m    checkingConnection=action==="github.status";[m
+     latestRepositoryRequest++;[m
+     creatingRepository=false;[m
+     checkConnectionAfterWrite=false;[m
+[36m@@ -677,6 +688,7 @@[m [masync function updateConnection(action){[m
+     }[m
+     connectButton.disabled=true;[m
+     disconnectButton.disabled=true;[m
+[32m+[m[32m    restorationCheckbox.disabled=true;[m
+     let status;[m
+     try{[m
+         status=await chrome.runtime.sendMessage(action);[m
+[36m@@ -684,10 +696,31 @@[m [masync function updateConnection(action){[m
+         //the worker may have stopped while the popup was waiting[m
+     }[m
+     if(request===latestRequest){[m
+[32m+[m[32m        checkingConnection=false;[m
+         showConnection(status??{state:"error",message:"Leet2Git could not check the connection. Try again."});[m
+     }[m
+ }[m
+ [m
+[32m+[m[32mrestorationCheckbox.addEventListener("change",async()=>{[m
+[32m+[m[32m    const request=latestRequest;[m
+[32m+[m[32m    const enabled=restorationCheckbox.checked;[m
+[32m+[m[32m    restorationCheckbox.disabled=true;[m
+[32m+[m[32m    restorationStatus.hidden=true;[m
+[32m+[m[32m    const result=await chrome.runtime.sendMessage({type:"github.setSessionRestoration",username:connectedUsername,enabled})[m
+[32m+[m[32m        .catch(()=>undefined);[m
+[32m+[m[32m    if(request!==latestRequest){[m
+[32m+[m[32m        return;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if(typeof result?.restorationEnabled==="boolean"){[m
+[32m+[m[32m        restorationCheckbox.checked=result.restorationEnabled;[m
+[32m+[m[32m    }else{[m
+[32m+[m[32m        restorationCheckbox.checked=!enabled;[m
+[32m+[m[32m        restorationStatus.textContent=result?.message??"Leet2Git could not confirm the setting. Try again.";[m
+[32m+[m[32m        restorationStatus.hidden=false;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    restorationCheckbox.disabled=false;[m
+[32m+[m[32m});[m
+[32m+[m
+ silentAuthForm.addEventListener("submit",async(event)=>{[m
+     event.preventDefault();[m
+     if(silentAuthOptions.hidden || silentAuthButton.disabled){[m
+[36m@@ -750,6 +783,10 @@[m [mchrome.runtime.onMessage.addListener((message,sender)=>{[m
+     }[m
+     if(message==="github.queueChanged"){[m
+         updateQueue();[m
+[32m+[m[32m    }else if(message==="github.restoringSession" && checkingConnection){[m
+[32m+[m[32m        githubStatus.textContent="Restoring GitHub session…";[m
+[32m+[m[32m        disconnectButton.hidden=false;[m
+[32m+[m[32m        disconnectButton.disabled=false;[m
+     }else if(message==="github.statusChanged"){[m
+         if(creatingRepository || synchronizingSample || savingReadmeIndex || runningQueueAction || savingSyncPause){[m
+             //let the write report its result before checking the connection again[m
+[1mdiff --git a/src/storage/storage.js b/src/storage/storage.js[m
+[1mindex 2d6c909..a7b00b5 100644[m
+[1m--- a/src/storage/storage.js[m
+[1m+++ b/src/storage/storage.js[m
+[36m@@ -1,4 +1,6 @@[m
+ const githubSessionKey="githubSession";[m
+[32m+[m[32mconst githubRestorationKey="githubSessionRestoration";[m
+[32m+[m[32mconst githubRestorationAttemptKey="githubSessionRestorationAttempt";[m
+ [m
+ export function restrictSessionStorage(){[m
+     return chrome.storage.session.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});[m
+[36m@@ -6,11 +8,15 @@[m [mexport function restrictSessionStorage(){[m
+ [m
+ export async function readGitHubSession(){[m
+     const stored=await chrome.storage.session.get(githubSessionKey);[m
+[31m-    return stored[githubSessionKey];[m
+[32m+[m[32m    return stored[githubSessionKey]??undefined;[m
+ }[m
+ [m
+[31m-export function saveGitHubSession(session){[m
+[31m-    return chrome.storage.session.set({[githubSessionKey]:session});[m
+[32m+[m[32mexport function saveGitHubSession(session,resetRestorationAttempt=false){[m
+[32m+[m[32m    const items={[githubSessionKey]:session};[m
+[32m+[m[32m    if(resetRestorationAttempt){[m
+[32m+[m[32m        items[githubRestorationAttemptKey]=false;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    return chrome.storage.session.set(items);[m
+ }[m
+ [m
+ export function clearGitHubSession(){[m
+[36m@@ -21,6 +27,38 @@[m [mexport function restrictRepositoryStorage(){[m
+     return chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});[m
+ }[m
+ [m
+[32m+[m[32mexport async function readGitHubRestoration(){[m
+[32m+[m[32m    const {[githubRestorationKey]:setting}=await chrome.storage.local.get(githubRestorationKey);[m
+[32m+[m[32m    if(Number.isSafeInteger(setting?.accountId) && setting.accountId>0 && typeof setting.enabled==="boolean"){[m
+[32m+[m[32m        return {accountId:setting.accountId,enabled:setting.enabled};[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport function saveGitHubRestoration({accountId,enabled}){[m
+[32m+[m[32m    return chrome.storage.local.set({[githubRestorationKey]:{accountId,enabled}});[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport function clearGitHubRestoration(){[m
+[32m+[m[32m    return chrome.storage.local.remove(githubRestorationKey);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport async function readGitHubRestorationAttempt(){[m
+[32m+[m[32m    return (await chrome.storage.session.get(githubRestorationAttemptKey))[githubRestorationAttemptKey];[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport function markGitHubRestorationAttempt(attemptId){[m
+[32m+[m[32m    return chrome.storage.session.set({[githubRestorationAttemptKey]:attemptId});[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport function beginGitHubDisconnect(){[m
+[32m+[m[32m    //drop the token and block restoration together before clearing the durable setting[m
+[32m+[m[32m    return chrome.storage.session.set({[githubSessionKey]:null,[githubRestorationAttemptKey]:"disconnecting"});[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport function finishGitHubDisconnect(){[m
+[32m+[m[32m    return chrome.storage.session.remove([githubSessionKey,githubRestorationAttemptKey]);[m
+[32m+[m[32m}[m
+[32m+[m
+ export async function readSelectedRepository(accountId){[m
+     const key=`githubRepository:${accountId}`;[m
+     const stored=await chrome.storage.local.get(key);[m
+[1mdiff --git a/tests/github-auth.test.mjs b/tests/github-auth.test.mjs[m
+[1mindex b490352..e16c753 100644[m
+[1m--- a/tests/github-auth.test.mjs[m
+[1m+++ b/tests/github-auth.test.mjs[m
+[36m@@ -10,6 +10,9 @@[m [mconst state="s".repeat(43);[m
+ const code="test-authorization-code";[m
+ const accessToken="ghu_mock_access";[m
+ const user={id:42,login:"test-user"};[m
+[32m+[m[32mconst restorationKey="githubSessionRestoration";[m
+[32m+[m[32mconst attemptKey="githubSessionRestorationAttempt";[m
+[32m+[m[32mconst mismatchMessage="GitHub account mismatch. Please verify your account and try again.";[m
+ [m
+ function approvedCallback({url,interactive},expectedInteractive=true){[m
+     const authorizationUrl=new URL(url);[m
+[36m@@ -54,7 +57,7 @@[m [mfunction mockAuthFetch(context,{exchange,userReply}={}){[m
+         assert.equal(request.method,"GET");[m
+         assert.equal(request.cache,"no-store");[m
+         assert.equal(request.headers.get("Authorization"),`Bearer ${accessToken}`);[m
+[31m-        return userReply?userReply():Response.json({...user,email:"ignored@example.com"});[m
+[32m+[m[32m        return userReply?userReply(request):Response.json({...user,email:"ignored@example.com"});[m
+     });[m
+ }[m
+ [m
+[36m@@ -117,6 +120,15 @@[m [mtest("reports a token exchange failure with a safe recovery message",async(conte[m
+     assert.equal(fetchMock.mock.callCount(),2);[m
+ });[m
+ [m
+[32m+[m[32mtest("rejects a malformed response from the local authentication backend before verifying the account",async(context)=>{[m
+[32m+[m[32m    mockChrome(context);[m
+[32m+[m[32m    const fetchMock=mockAuthFetch(context,{exchange:()=>new Response("{private-backend-response",{[m
+[32m+[m[32m        headers:{"Content-Type":"application/json"}[m
+[32m+[m[32m    })});[m
+[32m+[m[32m    await assert.rejects(authorizeGitHub(),{message:"The local authentication backend returned an invalid response. Try again."});[m
+[32m+[m[32m    assert.equal(fetchMock.mock.callCount(),2);[m
+[32m+[m[32m});[m
+[32m+[m
+ test("rejects an expired access token before requesting the authenticated user",async(context)=>{[m
+     mockChrome(context);[m
+     const fetchMock=mockAuthFetch(context,{exchange:()=>Response.json({accessToken,expiresAt:0})});[m
+[36m@@ -137,21 +149,56 @@[m [mtest("rejects a malformed authenticated user response",async(context)=>{[m
+     await assert.rejects(authorizeGitHub(),{message:/account could not be verified/});[m
+ });[m
+ [m
+[32m+[m[32mtest("rejects a redirect from the GitHub account verification endpoint",async(context)=>{[m
+[32m+[m[32m    mockChrome(context);[m
+[32m+[m[32m    const fetchMock=mockAuthFetch(context,{userReply:(request)=>{[m
+[32m+[m[32m        if(request.redirect==="error"){[m
+[32m+[m[32m            throw new TypeError("Synthetic redirect rejection");[m
+[32m+[m[32m        }[m
+[32m+[m[32m        //model a followed redirect that returns a plausible identity[m
+[32m+[m[32m        return Object.defineProperty(Response.json(user),"redirected",{value:true});[m
+[32m+[m[32m    }});[m
+[32m+[m[32m    await assert.rejects(authorizeGitHub(),{message:/account could not be verified/});[m
+[32m+[m[32m    assert.equal(fetchMock.mock.callCount(),3);[m
+[32m+[m[32m});[m
+[32m+[m
+ let workerNumber=0;[m
+ [m
+[31m-async function mockWorker(chrome,sessions,installType){[m
+[32m+[m[32masync function mockWorker(chrome,sessions,installType,local={}){[m
+     let listener;[m
+     const accessLevels=[];[m
+[32m+[m[32m    const localAccessLevels=[];[m
+[32m+[m[32m    const localReads=[];[m
+[32m+[m[32m    const localWrites=[];[m
+     const notifications=[];[m
+     if(installType){[m
+         chrome.management={getSelf:async()=>({installType})};[m
+     }[m
+[31m-    chrome.storage={session:{[m
+[31m-        async setAccessLevel({accessLevel}){accessLevels.push(accessLevel);},[m
+[31m-        async get(key){return {[key]:sessions[key]};},[m
+[31m-        async set(items){Object.assign(sessions,items);},[m
+[31m-        async remove(key){delete sessions[key];}[m
+[31m-    }};[m
+[32m+[m[32m    function storageArea(data,levels){[m
+[32m+[m[32m        return {[m
+[32m+[m[32m            async setAccessLevel({accessLevel}){levels.push(accessLevel);},[m
+[32m+[m[32m            async get(key){[m
+[32m+[m[32m                if(data===local){[m
+[32m+[m[32m                    localReads.push(key);[m
+[32m+[m[32m                }[m
+[32m+[m[32m                return {[key]:structuredClone(data[key])};[m
+[32m+[m[32m            },[m
+[32m+[m[32m            async set(items){[m
+[32m+[m[32m                if(data===local){[m
+[32m+[m[32m                    localWrites.push(structuredClone(items));[m
+[32m+[m[32m                }[m
+[32m+[m[32m                Object.assign(data,structuredClone(items));[m
+[32m+[m[32m            },[m
+[32m+[m[32m            async remove(keys){[m
+[32m+[m[32m                for(const key of [keys].flat()){[m
+[32m+[m[32m                    delete data[key];[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m[32m        };[m
+[32m+[m[32m    }[m
+[32m+[m[32m    chrome.storage={session:storageArea(sessions,accessLevels),local:storageArea(local,localAccessLevels),[m
+[32m+[m[32m        get sync(){assert.fail("Unexpected persistent Chrome sync storage access");}[m
+[32m+[m[32m    };[m
+     chrome.runtime={[m
+         id:extensionId,[m
+         getURL:(path)=>`${extensionOrigin}/${path}`,[m
+[36m@@ -167,13 +214,17 @@[m [masync function mockWorker(chrome,sessions,installType){[m
+             }[m
+         });[m
+     }[m
+[31m-    return {request,popupSender,accessLevels,notifications};[m
+[32m+[m[32m    return {request,popupSender,accessLevels,localAccessLevels,localReads,localWrites,notifications};[m
+ }[m
+ [m
+ function silentProbe(expectedAccountId=user.id){[m
+     return {type:"github.testSilentAuthorization",expectedAccountId};[m
+ }[m
+ [m
+[32m+[m[32mfunction setRestoration(enabled,username=user.login){[m
+[32m+[m[32m    return {type:"github.setSessionRestoration",username,enabled};[m
+[32m+[m[32m}[m
+[32m+[m
+ test("shares one authorization across popup requests and exposes only the verified username",async(context)=>{[m
+     const launch=Promise.withResolvers();[m
+     const callback=Promise.withResolvers();[m
+[36m@@ -189,7 +240,7 @@[m [mtest("shares one authorization across popup requests and exposes only the verifi[m
+     const second=request("github.connect");[m
+     assert.deepEqual(await request("github.status"),{state:"connecting"});[m
+     callback.resolve(approvedCallback(options));[m
+[31m-    const publicStatus={state:"connected",username:user.login};[m
+[32m+[m[32m    const publicStatus={state:"connected",username:user.login,restorationEnabled:false};[m
+     assert.deepEqual(await first,publicStatus);[m
+     assert.deepEqual(await second,publicStatus);[m
+     assert.deepEqual(await request("github.status"),publicStatus);[m
+[36m@@ -289,7 +340,7 @@[m [mtest("preserves an existing session and rejects a different verified GitHub acco[m
+     const {request,notifications}=await mockWorker(chrome,sessions,"development");[m
+     const mismatch=await request(silentProbe(session.user.id));[m
+     assert.equal(mismatch.state,"accountMismatch");[m
+[31m-    assert.match(mismatch.message,/test-user \(ID 42\).*Expected ID 99/);[m
+[32m+[m[32m    assert.deepEqual(mismatch,{state:"accountMismatch",message:mismatchMessage});[m
+     assert.doesNotMatch(JSON.stringify(mismatch),/ghu_|test-authorization-code/);[m
+     assert.equal((await request(silentProbe())).state,"authorized");[m
+     assert.deepEqual(sessions,{githubSession:session});[m
+[36m@@ -384,10 +435,283 @@[m [mtest("keeps interactive and silent requests from sharing a backend attempt",asyn[m
+     await started.promise;[m
+     assert.equal((await request(silentProbe())).state,"busy");[m
+     const interactive=request("github.connect");[m
+[31m-    assert.deepEqual(await request("github.status"),{state:"disconnected"});[m
+[32m+[m[32m    assert.deepEqual(await request("github.status"),{state:"connecting"});[m
+     assert.equal(fetchMock.mock.callCount(),1);[m
+     release.resolve();[m
+     assert.equal((await probe).state,"authorized");[m
+[31m-    assert.deepEqual(await interactive,{state:"connected",username:user.login});[m
+[32m+[m[32m    assert.deepEqual(await interactive,{state:"connected",username:user.login,restorationEnabled:false});[m
+[32m+[m[32m    assert.deepEqual(launch.mock.calls.map(({arguments:[options]})=>options.interactive),[false,true]);[m
+[32m+[m[32m});[m
+[32m+[m
+[32m+[m[32mtest("requires an interactive connection and explicit opt-in before restoring after a browser restart",async(context)=>{[m
+[32m+[m[32m    const launch=context.mock.fn((options)=>approvedCallback(options,options.interactive));[m
+[32m+[m[32m    const chrome=mockChrome(context,launch);[m
+[32m+[m[32m    const fetchMock=mockAuthFetch(context,{exchange:()=>Response.json({accessToken,expiresAt:Date.now()+3600000,[m
+[32m+[m[32m        refreshToken:"ghr_synthetic_unused"})});[m
+[32m+[m[32m    const local={};[m
+[32m+[m[32m    const originalSession={};[m
+[32m+[m[32m    const first=await mockWorker(chrome,originalSession,undefined,local);[m
+[32m+[m[32m    assert.deepEqual(await first.request("github.status"),{state:"disconnected"});[m
+[32m+[m[32m    assert.match((await first.request(setRestoration(true))).message,/Connect GitHub/);[m
+[32m+[m[32m    assert.deepEqual(local,{});[m
+[32m+[m[32m    assert.deepEqual(await first.request("github.connect"),{state:"connected",username:user.login,restorationEnabled:false});[m
+[32m+[m[32m    assert.deepEqual(local,{[restorationKey]:{accountId:user.id,enabled:false}});[m
+[32m+[m
+[32m+[m[32m    const browserSession={};[m
+[32m+[m[32m    const second=await mockWorker(chrome,browserSession,undefined,local);[m
+[32m+[m[32m    assert.deepEqual(await second.request("github.status"),{state:"disconnected"});[m
+[32m+[m[32m    assert.equal(fetchMock.mock.callCount(),3);[m
+[32m+[m[32m    await second.request("github.connect");[m
+[32m+[m[32m    assert.match((await second.request(setRestoration(true,"another-user"))).message,/Connect GitHub/);[m
+[32m+[m[32m    assert.equal(await second.request(setRestoration("true")),undefined);[m
+[32m+[m[32m    assert.equal(await second.request(setRestoration(true),{...second.popupSender,frameId:1}),undefined);[m
+[32m+[m[32m    assert.deepEqual(await second.request(setRestoration(true)),{restorationEnabled:true});[m
+[32m+[m[32m    assert.deepEqual(second.localWrites,[[m
+[32m+[m[32m        {[restorationKey]:{accountId:user.id,enabled:false}},[m
+[32m+[m[32m        {[restorationKey]:{accountId:user.id,enabled:true}}[m
+[32m+[m[32m    ]);[m
+[32m+[m[32m    assert.deepEqual(second.localAccessLevels,["TRUSTED_CONTEXTS"]);[m
+[32m+[m[32m    assert.deepEqual(local,{[restorationKey]:{accountId:user.id,enabled:true}});[m
+[32m+[m
+[32m+[m[32m    const restoredSession={};[m
+[32m+[m[32m    const third=await mockWorker(chrome,restoredSession,undefined,local);[m
+[32m+[m[32m    const connected={state:"connected",username:user.login,restorationEnabled:true};[m
+[32m+[m[32m    assert.equal(fetchMock.mock.callCount(),6);[m
+[32m+[

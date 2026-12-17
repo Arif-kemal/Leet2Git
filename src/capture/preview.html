@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Leet2Git submission preview</title>
+    <style>
+        :root{color-scheme:light dark}
+        body{margin:20px;font:15px system-ui,sans-serif}
+        h1{font-size:20px}
+        dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px}
+        dt{font-weight:600}
+        dd{margin:0;overflow-wrap:anywhere}
+        pre{max-height:230px;overflow:auto;padding:12px;border:1px solid GrayText;border-radius:6px}
+    </style>
+    <script type="module" src="preview.js"></script>
+</head>
+<body>
+    <h1>Submission capture preview</h1>
+    <p id="message" role="status">Loading preview…</p>
+    <section id="submission" hidden>
+        <dl id="details"></dl>
+        <pre aria-label="Submitted code" tabindex="0"><code id="code"></code></pre>
+    </section>
+</body>
+</html>

@@ -10,6 +10,17 @@ See the [local GitHub authentication setup](docs/AUTHENTICATION.md) for startup 
 
 See the [development roadmap](docs/ROADMAP.md) for future synchronization work.
 
+## Manual submission capture (Phase 4.0)
+
+We added an **Alt+G** shortcut to preview your own completed LeetCode practice submissions. We use Chrome's temporary tab access to read the visible problem details and submitted code on the page. The preview is local and the capture flow makes no network requests.
+
+1. In `chrome://extensions`, turn on **Developer mode** and load the Leet2Git folder with **Load unpacked**. If it is already installed, select **Reload**.
+2. On `leetcode.com`, open a problem's **Submissions** tab and select one of your completed attempts. Use a result at `/problems/<slug>/submissions/<id>/` with the problem title, difficulty, and full submitted code visible. If the problem details are hidden, place the **Description** and **Submissions** panes side by side. Expand the code if it is folded.
+3. Press **Alt+G** and compare the preview with the result page. Check the verdict, language, and code indentation. A displayed timestamp keeps its original format. If the shortcut does not fire, check its assignment in `chrome://extensions/shortcuts`.
+4. Repeat with an unsuccessful attempt. Try the shortcut on a contest page or the submissions list and check that the preview shows an error.
+
+The prototype depends on the English submission layout. It supports individual practice results on `leetcode.com`. Hidden fields, older URLs, and changed page layouts can produce an error.
+
 ## Planned features
 
 - Sync submissions to GitHub through its REST API.
