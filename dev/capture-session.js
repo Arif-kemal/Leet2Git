@@ -1,4 +1,4 @@
-import {createCaptureSession} from "../src/capture/capture-session.js";
+import {mountCaptureIndicator} from "../src/capture/status-indicator.js";
 import {getSampleSubmission} from "./submission-samples.js";
 
 const accepted=getSampleSubmission("accepted");
@@ -8,7 +8,6 @@ const fixtures={
         getSampleSubmission("wrong-answer")],
     "same-tree":[getSampleSubmission("same-tree")]
 };
-const session=createCaptureSession();
 const problem=document.querySelector("#problem");
 const view=document.querySelector("#view");
 const editor=document.querySelector("#editor");
@@ -19,9 +18,14 @@ const verdict=document.querySelector("#verdict");
 const submittedCode=document.querySelector("#submitted-code");
 const attempts=document.querySelector("#snapshots");
 const messages={
-    problemChanged:"The problem changed.",ambiguous:"Multiple results match.",incomplete:"The result is incomplete.",
-    identityMismatch:"The result does not match this problem.",conflict:"This submission ID already has a different snapshot."
+    ambiguous:"Multiple results match.",incomplete:"The result is incomplete.",identityMismatch:"The result does not match this problem.",
+    conflict:"This submission ID already has a different snapshot.",limit:"The capture storage limit was reached.",
+    storageError:"Capture storage is unavailable. Try again.",tabClosed:"Open the fixture in its own extension tab."
 };
+const updateIndicator=mountCaptureIndicator(status);
+let current={};
+let requestId=0;
+let ready=false,restoring;
 
 function option(value,label){
     const item=document.createElement("option");
@@ -34,9 +38,14 @@ function currentResult(){
     return fixtures[problem.value].find(({submissionId})=>submissionId===view.value);
 }
 
-function renderStatus(message){
-    const {active,snapshots}=session.status();
-    status.textContent=`Session ${active?"active":"inactive"} · ${snapshots.length} captured ${snapshots.length===1?"attempt":"attempts"}${message?` · ${message}`:""}`;
+function renderStatus(response){
+    if(typeof response.active==="boolean"){
+        current=response;
+    }
+    const active=current.active && current.problemSlug===problem.value;
+    const snapshots=active?current.snapshots:[];
+    updateIndicator({active,count:snapshots.length,attention:messages[response.outcome],
+        note:response.outcome==="problemChanged"?"The problem changed.":undefined});
     attempts.replaceChildren(...snapshots.map(({submissionId,status,code})=>{
         const entry=document.createElement("details");
         const summary=document.createElement("summary");
@@ -48,11 +57,22 @@ function renderStatus(message){
     }));
 }
 
-function observeView(){
+async function request(action,observation){
+    try{
+        return await chrome.runtime.sendMessage({type:"capture.fixtureSession",action,observation})??{outcome:"storageError"};
+    }catch{
+        return {outcome:"storageError"};
+    }
+}
+
+async function observeView(action="observe"){
+    const id=++requestId;
     const visible=!document.hidden && !result.hidden;
     const fixture=visible?currentResult():undefined;
-    const outcome=session.observe({problemSlug:problem.value,resultVisible:visible,candidates:fixture?[fixture]:[]});
-    renderStatus(messages[outcome]);
+    const response=await request(action,{problemSlug:problem.value,resultVisible:visible,candidates:fixture?[fixture]:[]});
+    if(id===requestId){
+        renderStatus(response);
+    }
 }
 
 function showView(){
@@ -61,7 +81,6 @@ function showView(){
     result.hidden=!fixture;
     verdict.textContent=fixture?`${fixture.status} · ${fixture.submittedAt}`:"";
     submittedCode.textContent=fixture?.code??"";
-    observeView();
 }
 
 function showProblem(){
@@ -74,23 +93,35 @@ function showProblem(){
     showView();
 }
 
-problem.replaceChildren(...Object.entries(fixtures).map(([slug,[first]])=>option(slug,first.problemTitle)));
-problem.value=accepted.problemSlug;
-problem.addEventListener("change",showProblem);
-view.addEventListener("change",showView);
-document.addEventListener("visibilitychange",observeView);
-window.addEventListener("pagehide",()=>{session.stop();renderStatus();});
-showProblem();
+function restore(){
+    restoring??=request("restore").then((response)=>{
+        if(typeof response.active!=="boolean"){
+            updateIndicator({attention:messages.storageError,shortcutAction:"retry loading"});
+            return;
+        }
+        problem.value=Object.hasOwn(fixtures,response.problemSlug)?response.problemSlug:accepted.problemSlug;
+        showProblem();
+        renderStatus(response);
+        problem.disabled=false;
+        view.disabled=false;
+        ready=true;
+    }).finally(()=>{restoring=undefined;});
+    return restoring;
+}
 
+problem.replaceChildren(...Object.entries(fixtures).map(([slug,[first]])=>option(slug,first.problemTitle)));
 const tab=await chrome.tabs.getCurrent().catch(()=>undefined);
 if(Number.isInteger(tab?.id)){
+    await restore();
+    problem.addEventListener("change",()=>{showProblem();void observeView();});
+    view.addEventListener("change",()=>{showView();void observeView();});
+    document.addEventListener("visibilitychange",()=>{if(ready){void observeView();}});
     chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         if(message?.type==="capture.toggleFixtureSession" && message.tabId===tab.id && sender.id===chrome.runtime.id && !sender.tab){
-            session.toggle(problem.value);
-            observeView();
-            sendResponse(true);
+            void (ready?observeView("toggle"):restore()).then(()=>sendResponse(true));
+            return true;
         }
     });
 }else{
-    status.textContent="Open the fixture in its own extension tab.";
+    updateIndicator({attention:messages.tabClosed});
 }

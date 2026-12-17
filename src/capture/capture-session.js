@@ -1,7 +1,8 @@
 import {normalizeSubmission} from "../github/submission.js";
 
-export function createCaptureSession(){
-    let session;
+export function createCaptureSession(saved){
+    let session=saved?{problemSlug:saved.problemSlug,
+        snapshots:new Map(saved.snapshots.map((snapshot)=>[snapshot.submissionId,Object.freeze(snapshot)]))}:undefined;
 
     function stop(){
         session=undefined;

@@ -1,4 +1,5 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
+import {closeFixtureSession,handleFixtureSession} from "../capture/fixture-sessions.js";
 import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {createGitObjectCache} from "../github/git-object-cache.js";
@@ -780,6 +781,9 @@ function runAction(action,input){
 }
 
 chrome.commands?.onCommand.addListener(captureSubmission);
+chrome.tabs?.onRemoved?.addListener((tabId)=>{
+    void closeFixtureSession(tabId).catch(()=>{});
+});
 
 chrome.alarms?.onAlarm.addListener(({name})=>{
     if(name===syncQueueAlarm){
@@ -807,6 +811,9 @@ chrome.runtime.onInstalled?.addListener(startDevelopmentWork);
 startDevelopmentWork();
 
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
+    if(handleFixtureSession(message,sender,sendResponse)){
+        return true;
+    }
     if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL("src/popup/popup.html") ||
         (sender.origin!==undefined && sender.origin!==`chrome-extension://${chrome.runtime.id}`) || sender.frameId>0){
         return;

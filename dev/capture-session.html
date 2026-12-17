@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Leet2Git capture session fixture</title>
+    <link rel="stylesheet" href="../src/capture/status-indicator.css">
     <style>
         :root{color-scheme:light dark}
         body{max-width:640px;margin:24px auto;padding:0 16px;font:15px system-ui,sans-serif}
@@ -17,9 +18,9 @@
 <body>
     <h1>Capture session fixture</h1>
     <p>Press <kbd>Alt+G</kbd> to start or stop capture for this problem. Select a fixture result to simulate a completed attempt.</p>
-    <p id="status" role="status">Loading fixture…</p>
-    <label>Problem <select id="problem"></select></label>
-    <label>View <select id="view"></select></label>
+    <p id="status">Loading fixture…</p>
+    <label>Problem <select id="problem" disabled></select></label>
+    <label>View <select id="view" disabled></select></label>
     <p id="description"></p>
     <section id="result" hidden>
         <p id="verdict"></p>
