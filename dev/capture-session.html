@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Leet2Git capture session fixture</title>
+    <style>
+        :root{color-scheme:light dark}
+        body{max-width:640px;margin:24px auto;padding:0 16px;font:15px system-ui,sans-serif}
+        label{display:block;margin:12px 0}
+        textarea{display:block;box-sizing:border-box;width:100%;min-height:100px;font-family:monospace}
+        pre{overflow:auto;padding:10px;border:1px solid GrayText;border-radius:4px}
+        details{margin:8px 0}
+    </style>
+    <script type="module" src="capture-session.js"></script>
+</head>
+<body>
+    <h1>Capture session fixture</h1>
+    <p>Press <kbd>Alt+G</kbd> to start or stop capture for this problem. Select a fixture result to simulate a completed attempt.</p>
+    <p id="status" role="status">Loading fixture…</p>
+    <label>Problem <select id="problem"></select></label>
+    <label>View <select id="view"></select></label>
+    <p id="description"></p>
+    <section id="result" hidden>
+        <p id="verdict"></p>
+        <pre id="submitted-code" aria-label="Submitted code" tabindex="0"></pre>
+    </section>
+    <label>Editable draft <textarea id="editor" spellcheck="false"></textarea></label>
+    <div id="snapshots" aria-label="Captured attempts"></div>
+</body>
+</html>
