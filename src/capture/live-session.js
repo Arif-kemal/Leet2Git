@@ -1,5 +1,5 @@
 import {inspectDescriptionPage} from "./description-diagnostics.js";
-import {captureSessionTabs,changeCaptureActivity,closeLeetCodeSession,markCapturesQueued,readVerifiedCaptures,saveLeetCodeReadout} from "./leetcode-session.js";
+import {captureSessionTabs,changeCaptureActivity,closeLeetCodeSession} from "./leetcode-session.js";
 import {openCapturePreview,showCaptureBadge} from "./manual-capture.js";
 import {observeLeetCodePage} from "./observe-submissions.js";
 import {readSubmissionPage} from "./submission-page.js";
@@ -16,7 +16,7 @@ function pageFor(url){
     }
 }
 
-export function createLiveCapture(prepareSync){
+export function createLiveCapture(saveReadout){
     const tabWork=new Map();
 
     function inTab(tabId,work){
@@ -84,7 +84,7 @@ export function createLiveCapture(prepareSync){
             if(activity?.problemSlug===page.problemSlug){
                 await stop(tab.id,activity);
             }else{
-                const started={id:crypto.randomUUID(),problemSlug:page.problemSlug,queuedIds:[]};
+                const started={id:crypto.randomUUID(),problemSlug:page.problemSlug};
                 await changeCaptureActivity(tab.id,()=>started);
                 await attach(tab.id,page,started);
             }
@@ -119,19 +119,8 @@ export function createLiveCapture(prepareSync){
             return {active:true};
         }
         const {problemSlug,path}=page;
-        const {result,badge,submissions,outcome}=await saveLeetCodeReadout(tabId,problemSlug,submissionId,readout);
-        const source={tabId,problemSlug,sessionId:activity.id};
         const details=message.action==="details";
-        const candidates=details || outcome==="completed"?await readVerifiedCaptures(source):submissions;
-        const pending=candidates.filter(({submissionId})=>!activity.queuedIds.includes(submissionId));
-        if(pending.length){
-            const {sync,syncMessage,queued}=await prepareSync(pending,source);
-            if(queued){
-                await markCapturesQueued({...source,submissionIds:pending.map(({submissionId})=>submissionId)});
-            }
-            result.sync=sync;
-            result.syncMessage=[result.syncMessage,syncMessage].filter(Boolean).join(" ");
-        }
+        const {result,badge}=await saveReadout(tabId,problemSlug,submissionId,readout,details);
         if(badge.pendingDetails){
             result.message="Open Description in this tab to add the problem details.";
         }

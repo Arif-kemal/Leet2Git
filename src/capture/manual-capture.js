@@ -18,7 +18,7 @@ export async function showCaptureBadge(target,page,state){
     }
 }
 
-async function capture(tab,prepareSync){
+async function capture(tab,saveReadout){
     const route=tab?.url?.match(submissionPath);
     const description=tab?.url?.match(descriptionPath);
     if((!route && !description) || !Number.isInteger(tab.id) || tab.id<0){
@@ -37,7 +37,7 @@ async function capture(tab,prepareSync){
     }
     const target=documentId?{tabId:tab.id,documentIds:[documentId]}:{tabId:tab.id};
     const inspection=description?chrome.scripting.executeScript({target,func:inspectDescriptionPage,args}).catch(()=>[]):undefined;
-    const {result,badge,submissions}=await saveLeetCodeReadout(tab.id,problemSlug,submissionId,readout).catch(()=>{
+    const {result,badge}=await saveReadout(tab.id,problemSlug,submissionId,readout).catch(()=>{
         const message="Capture storage is unavailable. Try again.";
         return {result:{message,diagnostics:readout.diagnostics},badge:{count:null,attention:message}};
     });
@@ -46,15 +46,10 @@ async function capture(tab,prepareSync){
     if(diagnosticFrame?.result?.descriptionDiagnostics){
         result.descriptionDiagnostics=diagnosticFrame.result.descriptionDiagnostics;
     }
-    if(prepareSync && submissions?.length){
-        const sync=await prepareSync(submissions,{tabId:tab.id,problemSlug})
-            .catch(()=>({syncMessage:"Synchronization is unavailable. Press Alt+G to try again."}));
-        Object.assign(result,sync,{syncMessage:[result.syncMessage,sync.syncMessage].filter(Boolean).join(" ")});
-    }
     return result;
 }
 
-export async function captureSubmission(command,tab,prepareSync){
+export async function captureSubmission(command,tab,saveReadout=saveLeetCodeReadout){
     if(command!=="capture-submission"){
         return;
     }
@@ -66,7 +61,7 @@ export async function captureSubmission(command,tab,prepareSync){
             return;
         }
     }
-    await openCapturePreview(await capture(tab,prepareSync));
+    await openCapturePreview(await capture(tab,saveReadout));
 }
 
 export async function openCapturePreview(result){

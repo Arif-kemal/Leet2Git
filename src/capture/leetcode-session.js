@@ -41,11 +41,18 @@ export async function changeCaptureActivity(tabId,change=(activity)=>activity){
     return session?.activity;
 }
 
-export async function markCapturesQueued({tabId,sessionId,submissionIds}){
-    if(sessionId){
-        await changeCaptureActivity(tabId,(activity)=>activity?.id===sessionId?
-            {...activity,queuedIds:[...new Set([...activity.queuedIds,...submissionIds])]}:activity);
-    }
+export async function markCapturesQueued({tabId,problemSlug,submissionIds}){
+    await storage.update(tabId,(saved)=>{
+        const current=problemSession(saved,problemSlug);
+        if(!current?.syncById){
+            return {session:saved};
+        }
+        const syncById={...current.syncById};
+        for(const id of submissionIds){
+            syncById[id]={...syncById[id],queued:true};
+        }
+        return {session:{...saved,problems:{...tabProblems(saved),[problemSlug]:{...current,syncById}}}};
+    });
 }
 
 function problemSession(session,problemSlug){
@@ -102,7 +109,7 @@ function verifySubmission(current,snapshot,issue){
     }
 }
 
-export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout){
+export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout,{destination,details=false}={}){
     const {attempt,problem,message,diagnostics}=readout;
     const invalidProblem=["problemId","problemTitle","difficulty"].some((field)=>diagnostics[field]?.startsWith("Invalid"));
     let incoming,problemIssue;
@@ -117,7 +124,7 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
         attempt.submissionId===submissionId?attempt:undefined;
     const timeIssues=new Map();
     let attemptIssue;
-    const {session,outcome}=await storage.update(tabId,async(saved)=>{
+    const {session,outcome}=await storage.update(tabId,async(saved,tabs)=>{
         const same=problemSession(saved,problemSlug);
         if(!scopedAttempt && !incoming){
             return {session:saved};
@@ -155,7 +162,16 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
             return {session:saved,outcome};
         }
         const problems=tabProblems(saved);
-        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,
+        const syncById={...same?.syncById};
+        if(outcome==="captured" && !previous && destination?.accountId){
+            //only the first observation can choose a destination, even before Description is available
+            const known=Object.values(tabs).some((tab)=>problemSession(tab,problemSlug)?.snapshots
+                .some((snapshot)=>snapshot.submissionId===submissionId));
+            if(!known){
+                syncById[submissionId]={...destination,queued:false};
+            }
+        }
+        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,syncById,
             ...(newConflict?{conflicts:[...conflicts,submissionId]}:conflicts.length?{conflicts}:{})};
         return {session:{problems:{...problems,[problemSlug]:current},...(saved?.activity?{activity:saved.activity}:{})},
             outcome:!errors[outcome] && !same?.verifiedProblem && verifiedProblem && same?.snapshots.length?"completed":
@@ -174,9 +190,10 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
     const note=outcome==="duplicate"?"This submission was already saved.":outcome==="completed"?
         "Problem details were added to the saved results.":outcome==="revalidated"?"Saved submissions were checked again.":submission?"Submission saved locally.":
             incoming?"Problem details saved. Open a completed result and press Alt+G.":"Open a completed submission result to capture it.";
-    const details=attemptIssue?{...diagnostics,submittedAt:`Invalid (${attemptIssue})`}:diagnostics;
+    const checks=attemptIssue?{...diagnostics,submittedAt:`Invalid (${attemptIssue})`}:diagnostics;
     const attempts=snapshots.map(({submissionId,status,submittedAt})=>({submissionId,status,submittedAt}));
-    const candidates=attention || !current?.verifiedProblem?[]:submissionId?saved && scopedAttempt?[saved]:[]:incoming?snapshots:[];
+    const candidates=!current?.verifiedProblem?[]:details || outcome==="completed"?snapshots:
+        attention?[]:submissionId?saved && scopedAttempt?[saved]:[]:incoming?snapshots:[];
     const submissions=[],warnings=[];
     for(const snapshot of candidates){
         const {submissionId}=snapshot;
@@ -188,16 +205,18 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
         }
     }
     const syncMessage=warnings.join(" ") || undefined;
-    return {result:{message:attention??note,submission,diagnostics:details,count,syncMessage},submissions,outcome,
+    return {result:{message:attention??note,submission,diagnostics:checks,count,syncMessage},submissions,syncById:current?.syncById,
         badge:{count,attempts,pendingDetails,...(attention?{attention}:{note})}};
 }
 
-export async function readVerifiedCaptures({tabId,problemSlug,submissionIds}){
+export async function readVerifiedCaptures({tabId,problemSlug,submissionIds},matchesDestination){
     const {session}=await storage.update(tabId,(session)=>({session}));
     const current=problemSession(session,problemSlug);
     if(!current?.verifiedProblem){
         return [];
     }
-    return current.snapshots.filter(({submissionId})=>!submissionIds || submissionIds.includes(submissionId))
-        .map((snapshot)=>verifySubmission(current,snapshot).submission).filter(Boolean);
+    return current.snapshots.filter(({submissionId})=>{
+        const sync=current.syncById?.[submissionId];
+        return submissionIds.includes(submissionId) && !sync?.queued && matchesDestination(sync);
+    }).map((snapshot)=>verifySubmission(current,snapshot).submission).filter(Boolean);
 }

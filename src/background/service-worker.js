@@ -1,6 +1,6 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
 import {closeFixtureSession,handleFixtureSession} from "../capture/fixture-sessions.js";
-import {markCapturesQueued,readVerifiedCaptures} from "../capture/leetcode-session.js";
+import {markCapturesQueued,readVerifiedCaptures,saveLeetCodeReadout} from "../capture/leetcode-session.js";
 import {createLiveCapture} from "../capture/live-session.js";
 import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
@@ -27,6 +27,7 @@ const disconnectUnconfirmed="Leet2Git could not confirm a lasting disconnect. Tr
 const creationOutcomeUnknown="The repository may already exist. Refresh repositories and check GitHub before trying to create it again.";
 const sampleRepository="Arif-kemal/Leet2Git-Creation-Test";
 const syncSelectionChanged="The selected repository changed. Select the original repository to continue.";
+const captureDestinationChanged="The GitHub destination changed. Return to the original account and repository to sync.";
 let storageReady;
 let repositoryStorageReady;
 let currentAction;
@@ -38,7 +39,7 @@ let lastError;
 let repositoryCache;
 const objectCache=createGitObjectCache();
 const statistics=createStatisticsRecorder();
-const liveCapture=createLiveCapture(prepareCaptureSync);
+const liveCapture=createLiveCapture(saveCapture);
 
 function queueChanged(){
     chrome.runtime.sendMessage("github.queueChanged").catch(()=>{});
@@ -596,8 +597,18 @@ async function captureSyncApproved(scope){
     return sameQueueDestination(await readCaptureSyncApproval(scope.accountId,scope.repository.id),scope);
 }
 
-async function enqueueCaptures({accountId,repository},submissions){
-    const entries=await enqueueSyncBatch({accountId,repository,submissions});
+async function checkCaptureDestination(scope){
+    const repository=await readSelectedRepository(scope.accountId);
+    if(!sameQueueDestination(scope,{accountId:scope.accountId,repository}) || !await isCurrentSession(scope.session)){
+        throw new SyncQueueError("destinationChanged",captureDestinationChanged);
+    }
+}
+
+async function enqueueCaptures(scope,submissions,source){
+    const {accountId,repository}=scope;
+    //the selection can change while another queue update finishes
+    const entries=await enqueueSyncBatch({accountId,repository,submissions},()=>checkCaptureDestination(scope));
+    await markCapturesQueued(source).catch(()=>{});
     const added=entries.filter(({added})=>added).length;
     if(!added){
         return {status:"queued",message:"The verified submissions are already queued."};
@@ -612,28 +623,46 @@ async function enqueueCaptures({accountId,repository},submissions){
         paused?" Automatic synchronization is paused.":""}`};
 }
 
-async function prepareCaptureSync(submissions,source){
-    const scope=await readQueueScope();
-    const retry=source.sessionId?"Open capture details to try again.":"Capture again to synchronize.";
-    if(!scope.session || !await isCurrentSession(scope.session)){
-        return {syncMessage:`Connect GitHub in the extension popup. ${retry}`};
+async function saveCapture(tabId,problemSlug,submissionId,readout,details=false){
+    const scope=readout.attempt || readout.problem || details?await readQueueScope().catch(()=>({})):{};
+    const {accountId,repository}=scope;
+    const destination={accountId,repository:repository && {id:repository.id,owner:repository.owner,name:repository.name}};
+    const {result,badge,submissions,syncById}=await saveLeetCodeReadout(tabId,problemSlug,submissionId,readout,{destination,details});
+    if(submissions.length){
+        const {sync,syncMessage}=await prepareCaptureSync(scope,submissions,syncById,{tabId,problemSlug})
+            .catch(()=>({syncMessage:"Synchronization is unavailable. Try again."}));
+        result.sync=sync;
+        result.syncMessage=[result.syncMessage,syncMessage].filter(Boolean).join(" ");
     }
-    const observation=Promise.all(submissions.map((submission)=>statistics.observe(scope.accountId,submission)));
+    return {result,badge};
+}
+
+async function prepareCaptureSync(scope,submissions,syncById,source){
+    if(!scope.session || !await isCurrentSession(scope.session)){
+        return {syncMessage:"Connect GitHub before capturing submissions to sync them."};
+    }
+    const observed=submissions.filter(({submissionId})=>syncById?.[submissionId]?.accountId===scope.accountId);
+    const observation=Promise.all(observed.map((submission)=>statistics.observe(scope.accountId,submission)));
+    const eligible=observed.filter(({submissionId})=>{
+        const original=syncById[submissionId];
+        return !original.queued && sameQueueDestination(original,scope);
+    });
     let sync;
     let syncMessage;
-    let queued=false;
-    if(!scope.repository){
-        syncMessage=`Select a GitHub repository in the extension popup. ${retry}`;
-    }else if(await captureSyncApproved(scope)){
-        const result=await enqueueCaptures(scope,submissions).catch(queueAdmissionFailure);
-        syncMessage=result.message;
-        queued=result.status==="queued";
-    }else{
+    if(eligible.length){
         const {accountId,repository:{id,owner,name}}=scope;
-        sync={destination:{accountId,repository:{id,owner,name}},source:{...source,submissionIds:submissions.map(({submissionId})=>submissionId)}};
+        const batch={...source,submissionIds:eligible.map(({submissionId})=>submissionId)};
+        if(await captureSyncApproved(scope)){
+            const result=await enqueueCaptures(scope,eligible,batch).catch(queueAdmissionFailure);
+            syncMessage=result.message;
+        }else{
+            sync={destination:{accountId,repository:{id,owner,name}},source:batch};
+        }
+    }else if(!scope.repository){
+        syncMessage="Select a GitHub repository before capturing submissions to sync them.";
     }
     const warnings=await observation;
-    return {sync,syncMessage:[syncMessage,...new Set(warnings)].filter(Boolean).join(" "),queued};
+    return {sync,syncMessage:[syncMessage,...new Set(warnings)].filter(Boolean).join(" ")};
 }
 
 const confirmingCaptures=new Set();
@@ -650,16 +679,16 @@ async function confirmCaptureSync(key){
             return {status:"failed",message:"This confirmation expired. Press Alt+G to preview the submission again."};
         }
         const scope=await readQueueScope();
-        if(!sameQueueDestination(preview.destination,scope) || !await isCurrentSession(scope.session)){
-            return {status:"failed",message:"The GitHub destination changed. Open a new preview to review the current destination."};
+        if(!sameQueueDestination(preview.destination,scope)){
+            return {status:"failed",message:captureDestinationChanged};
         }
-        const submissions=await readVerifiedCaptures(preview.source);
+        const submissions=await readVerifiedCaptures(preview.source,(destination)=>sameQueueDestination(destination,scope));
         if(submissions.length!==preview.source.submissionIds.length){
             return {status:"failed",message:"The captured results changed. Open capture details again to review them."};
         }
+        await checkCaptureDestination(scope);
         await saveCaptureSyncApproval(scope.accountId,scope.repository);
-        const result=await enqueueCaptures(scope,submissions);
-        await markCapturesQueued(preview.source).catch(()=>{});
+        const result=await enqueueCaptures(scope,submissions,preview.source);
         await chrome.storage.session.remove(key).catch(()=>{});
         return result;
     }finally{
@@ -866,7 +895,7 @@ function runAction(action,input){
 chrome.commands?.onCommand.addListener(async(command,tab)=>{
     try{
         if(command!=="capture-submission" || !await liveCapture.toggle(tab)){
-            await captureSubmission(command,tab,prepareCaptureSync);
+            await captureSubmission(command,tab,saveCapture);
         }
     }catch{
         console.warn("Leet2Git could not update the capture session.");

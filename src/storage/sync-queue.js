@@ -140,10 +140,13 @@ async function saveQueue(entries,reservedBytes=0){
     }
 }
 
-function modifyQueue(modify){
+function modifyQueue(modify,checkDestination){
     const operation=pendingMutation.then(async()=>{
         const entries=await readStoredQueue();
         const {value,changed,reservedBytes}=modify(entries);
+        if(checkDestination){
+            await checkDestination();
+        }
         if(changed){
             await saveQueue(entries,reservedBytes);
         }
@@ -184,7 +187,7 @@ export async function enqueueSync(input){
     return result;
 }
 
-export async function enqueueSyncBatch({accountId,repository,submissions}){
+export async function enqueueSyncBatch({accountId,repository,submissions},checkDestination){
     const inputs=submissions.map((submission)=>submissionData({accountId,repository,submission}));
     return modifyQueue((entries)=>{
         const value=inputs.map((data)=>{
@@ -197,13 +200,20 @@ export async function enqueueSyncBatch({accountId,repository,submissions}){
                 }
                 return {entry:queued,added:false};
             }
+            //a real submission can outlive its tab in the queue
+            if(!data.submission.isSample){
+                const original=entries.find(({submission})=>!submission.isSample && submission.submissionId===data.submission.submissionId);
+                if(original){
+                    return {entry:original,added:false};
+                }
+            }
             const entry={id:crypto.randomUUID(),...data,createdAt:Date.now(),state:"queued",attempts:0};
             entries.push(entry);
             return {entry,added:true};
         });
         //leave room for every entry to record attempts and failures after it is enqueued
         return {value,changed:value.some(({added})=>added),reservedBytes:entries.length*stateReserveBytes};
-    });
+    },checkDestination);
 }
 
 export async function updateSyncEntry(id,patch){

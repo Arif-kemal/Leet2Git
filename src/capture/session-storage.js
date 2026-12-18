@@ -10,7 +10,7 @@ export function createSessionStorage(storageKey,{getStorage=()=>chrome.storage.s
             const storage=getStorage();
             const sessions=(await storage.get(storageKey))[storageKey]??{};
             const previous=sessions[tabId];
-            const {session,outcome}=await change(previous);
+            const {session,outcome}=await change(previous,sessions);
             if(session!==previous){
                 if(session){
                     sessions[tabId]=session;

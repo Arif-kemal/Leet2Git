@@ -979,6 +979,8 @@ test("confirms a real destination once, then uses the persistent queue and real 
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef].map((path)=>path.replace(repoPath,otherPath)));
 
     await request(pauseMessage(true,otherRepository.id));
+    await capture("https://leetcode.com/problems/two-sum/description/",{hiddenResult:true});
+    assert.deepEqual(queuedEntries(local),[]);
     const secondUrl=resultUrl.replace("123456","123457");
     const timeText="Dec 18, 2026 14:43";
     const second=await capture(secondUrl,{timeText});
@@ -1026,9 +1028,7 @@ test("requires fresh, unambiguous capture data before admitting a staged result"
     assert.deepEqual(calls,[]);
 });
 
-test("opt-in sessions share the verification and confirmation flow across views and reloads",async(context)=>{
-    const calls=mockGitHub(context);
-    const {request,local,sessionData,windows,events,popupSender,documents,restart}=await mockWorker(context);
+function liveSession({events,request,sessionData,popupSender}){
     const description="https://leetcode.com/problems/two-sum/description/";
     const origin="https://leetcode.com";
     const toggle=(id,url=description)=>events.command("capture-submission",{id,url});
@@ -1042,6 +1042,13 @@ test("opt-in sessions share the verification and confirmation flow across views 
             {id:popupSender.id,origin,url,frameId,documentId,tab:{id},documentLifecycle:"active"});
     };
     const setting=(enabled)=>request({type:"capture.setSessionsEnabled",enabled});
+    return {description,toggle,saved,send,setting};
+}
+
+test("opt-in sessions share the verification and confirmation flow across views and reloads",async(context)=>{
+    const calls=mockGitHub(context);
+    const {request,local,sessionData,windows,events,popupSender,documents,restart}=await mockWorker(context);
+    const {description,toggle,saved,send,setting}=liveSession({events,request,sessionData,popupSender});
     assert.deepEqual(await request("capture.sessionsEnabled"),{enabled:false});
     assert.equal(await send(42,description,{}),undefined);
     assert.deepEqual(await setting(true),{enabled:true});
@@ -1069,7 +1076,8 @@ test("opt-in sessions share the verification and confirmation flow across views 
     const key=new URL(previewUrl).hash.slice(1);
     assert.equal(sessionData[key].sync.destination.repository.name,repository.name);
     assert.equal((await request({type:"github.confirmCaptureSync",key},{...popupSender,url:previewUrl})).status,"queued");
-    assert.deepEqual(saved(42).activity.queuedIds,["123456"]);
+    assert.equal(saved(42).problems["two-sum"].syncById["123456"].queued,true);
+    assert.equal(saved(42).problems["two-sum"].snapshots.length,1);
     await restart();
     documents.set(42,"reloaded-document");
     events.tabUpdated(42,{status:"complete"},{id:42,url:description});
@@ -1097,6 +1105,162 @@ test("opt-in sessions share the verification and confirmation flow across views 
     assert.deepEqual(await setting(false),{enabled:false});
     assert.equal(saved(44),undefined);
     assert.deepEqual(calls,[]);
+});
+
+test("restarting on Description keeps history out of another approved repository",async(context)=>{
+    const calls=mockGitHub(context,authRoutes());
+    const worker=await mockWorker(context);
+    const {request,capture,local,restart}=worker;
+    const {description,toggle,send,setting}=liveSession(worker);
+    await request(pauseMessage(true));
+    const first=await capture();
+    assert.equal((await request(first.message,first.sender)).status,"queued");
+    await request(selectMessage(otherRepository.id));
+    await request(pauseMessage(true,otherRepository.id));
+    const other=await capture(resultUrl.replace("123456","123457"),{},43);
+    assert.equal((await request(other.message,other.sender)).status,"queued");
+    const original=structuredClone(queuedEntries(local));
+    await request(selectMessage(repository.id));
+    await setting(true);
+    await toggle(42);
+    await toggle(42);
+    await request(selectMessage(otherRepository.id));
+    await restart();
+    await toggle(42);
+    const history=await send(42,description,{hiddenResult:true});
+    assert.equal(history.badge.count,1);
+    assert.equal(history.badge.review,false);
+    await send(42,description,{panelId:"123456"},{action:"details"});
+    assert.deepEqual(queuedEntries(local),original);
+    await send(42,description,{panelId:"123458"});
+    assert.deepEqual(queuedEntries(local).map(({repository,submission})=>[repository.id,submission.submissionId]),
+        [[101,"123456"],[102,"123457"],[102,"123458"]]);
+    await setting(false);
+    assert.equal((await capture()).preview.count,2);
+    assert.equal((await capture(resultUrl,{},44)).preview.sync,undefined);
+    assert.equal(queuedEntries(local).length,3);
+    worker.events.tabRemoved(42);
+    worker.events.tabRemoved(44);
+    await waitFor(()=>!worker.sessionData.captureLeetCodeSessions[42] && !worker.sessionData.captureLeetCodeSessions[44],
+        "The original capture tabs did not close.");
+    assert.match((await capture(resultUrl,{},45)).preview.syncMessage,/already queued/i);
+    assert.deepEqual(queuedEntries(local).slice(0,2),original);
+    assert.equal(queuedEntries(local).length,3);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("pending results keep their first destination through missing details, restarts and confirmation",async(context)=>{
+    mockGitHub(context,authRoutes());
+    const worker=await mockWorker(context);
+    const {request,local,sessionData,windows,popupSender,capture,restart}=worker;
+    const {description,toggle,send,setting}=liveSession(worker);
+    await request(pauseMessage(true));
+    await setting(true);
+    await toggle(42);
+    const staged=await send(42,description,{panelId:"123456",hiddenDescription:true});
+    assert.equal(staged.badge.pendingDetails,true);
+    await toggle(42);
+    await request(selectMessage(otherRepository.id));
+    await request(pauseMessage(true,otherRepository.id));
+    await toggle(42);
+    const completed=await send(42,description,{hiddenResult:true});
+    assert.equal(completed.badge.pendingDetails,false);
+    assert.equal(completed.badge.review,false);
+    await send(42,description,{panelId:"123457"},{action:"details"});
+    const url=windows.at(-1);
+    const key=new URL(url).hash.slice(1);
+    assert.deepEqual(sessionData[key].sync.source.submissionIds,["123457"]);
+    await request(selectMessage(repository.id));
+    assertFailed(await request({type:"github.confirmCaptureSync",key},{...popupSender,url}),/destination changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    await setting(false);
+    await restart();
+    const ready=await capture(description,{hiddenResult:true});
+    assert.deepEqual(ready.preview.sync.source.submissionIds,["123456"]);
+    assert.equal((await request(ready.message,ready.sender)).status,"queued");
+    await request(selectMessage(otherRepository.id));
+    const pending=await capture(description,{hiddenResult:true});
+    assert.deepEqual(pending.preview.sync.source.submissionIds,["123457"]);
+    assert.equal((await request(pending.message,pending.sender)).status,"queued");
+    assert.deepEqual(queuedEntries(local).map(({repository,submission})=>[repository.id,submission.submissionId]),
+        [[101,"123456"],[102,"123457"]]);
+});
+
+test("another account with the same approved repository cannot inherit captures or statistics",async(context)=>{
+    mockGitHub(context);
+    const {request,local,sessionData,capture}=await mockWorker(context);
+    await request(pauseMessage(true));
+    local["statisticsEnabled:42/submission"]=true;
+    const first=await capture();
+    const nextUser={id:99,login:"another-user"};
+    sessionData.githubSession={...session(),user:nextUser};
+    local["githubRepository:99"]={...selection(repository),accountId:99};
+    local["githubCaptureSyncApproval:99:101"]={accountId:99,repository:selection(repository)};
+    local["githubAutomaticSyncPaused:99:101"]=true;
+    local["statisticsEnabled:99/submission"]=true;
+    assertFailed(await request(first.message,first.sender),/destination changed/i);
+    assert.equal((await capture()).preview.sync,undefined);
+    assert.deepEqual(queuedEntries(local),[]);
+    await capture(resultUrl.replace("123456","123457"));
+    sessionData.githubSession=session();
+    assert.equal((await request(first.message,first.sender)).status,"queued");
+    assert.deepEqual(queuedEntries(local).map(({accountId,submission})=>[accountId,submission.submissionId]),
+        [[99,"123457"],[42,"123456"]]);
+    assert.deepEqual(local.statisticsPending.observations.map(({scope,submission})=>[scope,submission.submissionId]),
+        [["42/submission","123456"],["99/submission","123457"]]);
+});
+
+test("local history without an original destination stays local after approval",async(context)=>{
+    mockGitHub(context);
+    const {capture,local,request,sessionData}=await mockWorker(context);
+    await request(pauseMessage(true));
+    delete sessionData.githubSession;
+    await capture();
+    sessionData.githubSession=session();
+    delete local[selectionKey];
+    local["statisticsEnabled:42/submission"]=true;
+    await capture(resultUrl.replace("123456","123457"));
+    assert.equal(local.statisticsPending.observations[0].submission.submissionId,"123457");
+    local[selectionKey]=selection(repository);
+    const legacy=await capture(resultUrl.replace("123456","123458"));
+    delete sessionData.captureLeetCodeSessions[42].problems["two-sum"].syncById["123458"];
+    assertFailed(await request(legacy.message,legacy.sender),/captured results changed/i);
+    const fresh=await capture(resultUrl.replace("123456","123459"));
+    assert.equal((await request(fresh.message,fresh.sender)).status,"queued");
+    const history=await capture("https://leetcode.com/problems/two-sum/description/",{hiddenResult:true});
+    assert.equal(history.preview.count,4);
+    assert.equal(history.preview.sync,undefined);
+    await capture();
+    assert.deepEqual(queuedEntries(local).map(({submission})=>submission.submissionId),["123459"]);
+});
+
+test("rechecks the destination after approval and before saving an automatic batch",async(context)=>{
+    mockGitHub(context);
+    const {request,local,sessionData,capture,options}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    options.beforeSet=(items)=>{
+        if(items["githubCaptureSyncApproval:42:101"]){
+            local[selectionKey]=selection(otherRepository);
+        }
+    };
+    assertFailed(await request(first.message,first.sender),/destination changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    local[selectionKey]=selection(repository);
+    const get=chrome.storage.local.get;
+    chrome.storage.local.get=async(key)=>{
+        const value=await get(key);
+        if(key==="githubCaptureSyncApproval:42:101"){
+            sessionData.githubSession={...session(),user:{id:99,login:"another-user"}};
+        }
+        return value;
+    };
+    assert.match((await capture()).preview.syncMessage,/destination changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    sessionData.githubSession=session();
+    chrome.storage.local.get=get;
+    await capture();
+    assert.equal(queuedEntries(local).length,1);
 });
 
 test("can enqueue a different sample during synchronization and processes both in FIFO order",async(context)=>{
