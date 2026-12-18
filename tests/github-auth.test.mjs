@@ -515,12 +515,14 @@ test("restores an opted-in expired session and reuses the normal identity cache 
     const sessions={githubSession:{accessToken,expiresAt:Date.now()+3600000,user}};
     const local={[restorationKey]:{accountId:user.id,enabled:true}};
     const first=await mockWorker(chrome,sessions,undefined,local);
+    await new Promise((resolve)=>setImmediate(resolve));
+    const startupReads=first.localReads.length;
     const connected={state:"connected",username:user.login,restorationEnabled:true};
     assert.deepEqual(await first.request("github.status"),connected);
     assert.deepEqual(await first.request("github.status"),connected);
     assert.equal(fetchMock.mock.callCount(),1);
     assert.equal(launch.mock.callCount(),0);
-    assert.deepEqual(first.localReads,[restorationKey]);
+    assert.deepEqual(first.localReads.slice(startupReads),[restorationKey]);
     sessions.githubSession.expiresAt=0;
     assert.deepEqual(await first.request("github.status"),connected);
     assert.equal(fetchMock.mock.callCount(),4);

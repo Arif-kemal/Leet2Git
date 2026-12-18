@@ -83,7 +83,8 @@ function matchesFields(stored,valid){
 }
 
 function queueScope({accountId,repository,submission}){
-    return `${accountId}/${repository.id}/${submission.submissionId}/${submission.language}`;
+    const source=submission.isSample?`sample/${submission.language}`:"submission";
+    return `${accountId}/${repository.id}/${source}/${submission.submissionId}`;
 }
 
 function validateStoredEntries(entries){
@@ -179,21 +180,29 @@ export function resumeQueuedAuthentication(accountId){
 }
 
 export async function enqueueSync(input){
-    const data=submissionData(input);
-    const scope=queueScope(data);
+    const [result]=await enqueueSyncBatch({...input,submissions:[input.submission]});
+    return result;
+}
+
+export async function enqueueSyncBatch({accountId,repository,submissions}){
+    const inputs=submissions.map((submission)=>submissionData({accountId,repository,submission}));
     return modifyQueue((entries)=>{
-        const queued=entries.find((candidate)=>queueScope(candidate)===scope);
-        if(queued){
-            if(!matchesFields(queued.submission,data.submission) || queued.repository.owner.toLowerCase()!==data.repository.owner.toLowerCase() ||
-                queued.repository.name.toLowerCase()!==data.repository.name.toLowerCase()){
-                throw new SyncQueueError("duplicateConflict","This submission conflicts with an existing queue entry.");
+        const value=inputs.map((data)=>{
+            const scope=queueScope(data);
+            const queued=entries.find((candidate)=>queueScope(candidate)===scope);
+            if(queued){
+                if(!matchesFields(queued.submission,data.submission) || queued.repository.owner.toLowerCase()!==data.repository.owner.toLowerCase() ||
+                    queued.repository.name.toLowerCase()!==data.repository.name.toLowerCase()){
+                    throw new SyncQueueError("duplicateConflict","This submission conflicts with an existing queue entry.");
+                }
+                return {entry:queued,added:false};
             }
-            return {value:{entry:queued,added:false}};
-        }
-        const entry={id:crypto.randomUUID(),...data,createdAt:Date.now(),state:"queued",attempts:0};
-        entries.push(entry);
+            const entry={id:crypto.randomUUID(),...data,createdAt:Date.now(),state:"queued",attempts:0};
+            entries.push(entry);
+            return {entry,added:true};
+        });
         //leave room for every entry to record attempts and failures after it is enqueued
-        return {value:{entry,added:true},changed:true,reservedBytes:entries.length*stateReserveBytes};
+        return {value,changed:value.some(({added})=>added),reservedBytes:entries.length*stateReserveBytes};
     });
 }
 

@@ -36,3 +36,42 @@
     font-weight:400;
 }
 .leet2git-capture-indicator:not([data-dismissed]):is(:hover,:focus) .leet2git-capture-indicator-tip{display:block}
+#leet2git-page-capture{
+    --leet2git-capture-styled:1;
+    pointer-events:none;
+}
+#leet2git-page-capture .leet2git-capture-indicator{pointer-events:auto;cursor:pointer;white-space:nowrap}
+#leet2git-page-capture :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
+    box-sizing:border-box;
+    width:max-content;
+    max-width:min(19rem,var(--leet2git-panel-width));
+    white-space:normal;
+    overflow-wrap:anywhere;
+}
+#leet2git-page-capture[data-direction="up"] :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
+    inset-block-start:auto;
+    inset-block-end:100%;
+}
+#leet2git-page-capture[data-align="end"] :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
+    inset-inline-start:auto;
+    inset-inline-end:0;
+}
+#leet2git-page-capture .leet2git-capture-indicator[aria-expanded="true"] .leet2git-capture-indicator-tip{display:none}
+.leet2git-capture-attempts{
+    position:absolute;
+    inset-block-start:100%;
+    inset-inline-start:0;
+    max-height:min(13rem,var(--leet2git-panel-height));
+    overflow:auto;
+    padding:.5rem .65rem;
+    border:1px solid GrayText;
+    border-radius:.4rem;
+    background:Canvas;
+    color:CanvasText;
+    font:400 .8rem/1.45 system-ui,sans-serif;
+    pointer-events:auto;
+}
+.leet2git-capture-attempts[hidden]{display:none}
+.leet2git-capture-attempts p,.leet2git-capture-attempts ul{margin:0;padding:0}
+.leet2git-capture-attempts li{list-style:none}
+.leet2git-capture-attempts li+li{margin-top:.3rem}

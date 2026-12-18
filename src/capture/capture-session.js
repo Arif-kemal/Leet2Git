@@ -1,6 +1,11 @@
 import {normalizeSubmission} from "../github/submission.js";
 
-export function createCaptureSession(saved){
+function normalizeSample(input){
+    const snapshot=normalizeSubmission(input);
+    return snapshot.isSample?snapshot:undefined;
+}
+
+export function createCaptureSession(saved,normalize=normalizeSample,canRefresh){
     let session=saved?{problemSlug:saved.problemSlug,
         snapshots:new Map(saved.snapshots.map((snapshot)=>[snapshot.submissionId,Object.freeze(snapshot)]))}:undefined;
 
@@ -35,16 +40,21 @@ export function createCaptureSession(saved){
         }
         let snapshot;
         try{
-            snapshot=normalizeSubmission(candidates[0]);
+            snapshot=normalize(candidates[0]);
         }catch{
             return "incomplete";
         }
-        if(!snapshot.isSample || snapshot.problemSlug!==problemSlug){
+        if(!snapshot || snapshot.problemSlug!==problemSlug){
             return "identityMismatch";
         }
         const previous=session.snapshots.get(snapshot.submissionId);
         if(previous){
-            return Object.entries(snapshot).every(([field,value])=>previous[field]===value)?"duplicate":"conflict";
+            if(Object.entries(snapshot).every(([field,value])=>previous[field]===value)){
+                return "duplicate";
+            }
+            if(!canRefresh?.(previous,snapshot)){
+                return "conflict";
+            }
         }
         session.snapshots.set(snapshot.submissionId,Object.freeze(snapshot));
         return "captured";

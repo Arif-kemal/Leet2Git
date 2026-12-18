@@ -96,7 +96,7 @@ export async function synchronizeQueuedSubmission({entry,pending,session,objectC
         const approvalId=indexApprovalId(indexSetting);
         const result=await synchronizeManagedSubmission({
             accessToken,repository,submission,objectCache:objectCache?.scope(accountId,repositoryId),
-            commitMessage:`Sync sample ${submission.problemTitle} (${submission.language}, ${submission.status})`,
+            commitMessage:`Sync ${submission.isSample?"sample ":""}${submission.problemTitle} (${submission.language}, ${submission.status})`,
             readmeIndex:indexSetting?{allowInitialize:!!approvalId,verifiedHead:indexSetting.verifiedHead}:undefined,
             beforeWrite:checkScope,
             recordReferenceUpdate:async(update)=>{

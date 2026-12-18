@@ -1,5 +1,6 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
 import {closeFixtureSession,handleFixtureSession} from "../capture/fixture-sessions.js";
+import {closeLeetCodeSession,readVerifiedCaptures} from "../capture/leetcode-session.js";
 import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {createGitObjectCache} from "../github/git-object-cache.js";
@@ -11,11 +12,11 @@ import {createStatisticsRecorder} from "./statistics-recorder.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
     beginGitHubDisconnect,clearGitHubRestoration,clearGitHubSession,finishGitHubDisconnect,markGitHubRestorationAttempt,
-    readAutomaticSyncPaused,readGitHubRestoration,readGitHubRestorationAttempt,readGitHubSession,readLearningNotesEnabled,
-    readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,restrictSessionStorage,saveGitHubRestoration,
+    readAutomaticSyncPaused,readCaptureSyncApproval,readGitHubRestoration,readGitHubRestorationAttempt,readGitHubSession,readLearningNotesEnabled,
+    readReadmeIndexSetting,readSelectedRepository,restrictRepositoryStorage,restrictSessionStorage,saveCaptureSyncApproval,saveGitHubRestoration,
     saveGitHubSession,saveLearningNotesEnabled,saveReadmeIndexSetting,saveSelectedRepository
 } from "../storage/storage.js";
-import {enqueueSync,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";
+import {enqueueSync,enqueueSyncBatch,readSyncQueue,SyncQueueError} from "../storage/sync-queue.js";
 
 const repositoryActions=["github.repositories","github.refreshRepositories","github.selectRepository","github.createRepository"];
 const accountChanged="Your GitHub account changed. Reopen the popup and refresh repositories.";
@@ -24,7 +25,7 @@ const reconnectRequired="Automatic GitHub session restoration stopped. Connect G
 const disconnectUnconfirmed="Leet2Git could not confirm a lasting disconnect. Try disconnecting again.";
 const creationOutcomeUnknown="The repository may already exist. Refresh repositories and check GitHub before trying to create it again.";
 const sampleRepository="Arif-kemal/Leet2Git-Creation-Test";
-const syncSelectionChanged="The selected repository changed. Refresh repositories and select the test repository again.";
+const syncSelectionChanged="The selected repository changed. Select the original repository to continue.";
 let storageReady;
 let repositoryStorageReady;
 let currentAction;
@@ -442,6 +443,7 @@ async function updateRepositories(operation){
     const result={accountId,repositories,selected,selectionUnavailable:!!saved && !selected,message};
     if(selected){
         result.readmeIndexEnabled=!!await readReadmeIndexSetting(accountId,selected.id);
+        result.realStatisticsEnabled=await statistics.enabled(accountId,false).catch(()=>undefined);
     }
     if(isSampleRepository(selected) && await isDevelopmentInstallation()){
         result.sampleSyncOptions=sampleOptions;
@@ -521,19 +523,22 @@ async function readQueueScope(){
     }
     const accountId=session.user.id;
     const repository=await readSelectedRepository(accountId);
-    return {accountId,repository,session,canProcess:isSampleRepository(repository) && await isDevelopmentInstallation()};
+    return {accountId,repository,session,canProcess:!!repository,
+        canProcessSamples:isSampleRepository(repository) && await isDevelopmentInstallation()};
 }
 
-async function sampleStatistics({accountId,repositoryId,enabled}){
+async function submissionStatistics({accountId,repositoryId,enabled,isSample}){
     const scope=await readQueueScope();
-    if(!scope.canProcess || scope.accountId!==accountId || scope.repository.id!==repositoryId || !await isCurrentSession(scope.session)){
-        return {message:"Connect GitHub and select the development test repository to use local statistics."};
+    if(!scope.canProcess || (isSample && !scope.canProcessSamples) || scope.accountId!==accountId ||
+        scope.repository.id!==repositoryId || !await isCurrentSession(scope.session)){
+        const destination=isSample?"the development test repository":"a repository";
+        return {message:`Connect GitHub and select ${destination} to use local statistics.`};
     }
     if(enabled!==undefined){
-        await statistics.setEnabled(accountId,true,enabled);
+        await statistics.setEnabled(accountId,isSample,enabled);
         return {statisticsEnabled:enabled};
     }
-    const result=await statistics.snapshot(accountId,true);
+    const result=await statistics.snapshot(accountId,isSample);
     const selected=await readSelectedRepository(accountId);
     if(!sameQueueDestination(scope,{accountId,repository:selected}) || !await isCurrentSession(scope.session)){
         return {message:"Your GitHub account or repository selection changed. Reopen local statistics."};
@@ -541,7 +546,7 @@ async function sampleStatistics({accountId,repositoryId,enabled}){
     return result;
 }
 
-function sampleQueueFailure(error){
+function queueAdmissionFailure(error){
     return {status:"failed",message:error instanceof SyncQueueError || error instanceof GitHubAuthError?error.message:
         "Leet2Git could not save the submission to the synchronization queue."};
 }
@@ -568,7 +573,7 @@ async function enqueueSample({accountId,repositoryId,submission}){
     }
     //stage the observation alongside queue admission so either operation can succeed independently
     const observation=statistics.observe(accountId,submission);
-    const result=await enqueueVerifiedSample({accountId,repository,submission}).catch(sampleQueueFailure);
+    const result=await enqueueVerifiedSample({accountId,repository,submission}).catch(queueAdmissionFailure);
     const statisticsWarning=await observation;
     return statisticsWarning?{...result,statisticsWarning}:result;
 }
@@ -583,6 +588,77 @@ async function enqueueVerifiedSample({accountId,repository,submission}){
         return {status:"queued",message:"Automatic synchronization is paused. The submission is saved."};
     }
     return processor.wake(entry.id);
+}
+
+async function captureSyncApproved(scope){
+    return sameQueueDestination(await readCaptureSyncApproval(scope.accountId,scope.repository.id),scope);
+}
+
+async function enqueueCaptures({accountId,repository},submissions){
+    const entries=await enqueueSyncBatch({accountId,repository,submissions});
+    const added=entries.filter(({added})=>added).length;
+    if(!added){
+        return {status:"queued",message:"The verified submissions are already queued."};
+    }
+    queueChanged();
+    const paused=await readAutomaticSyncPaused(accountId,repository.id).catch(()=>false);
+    if(!paused){
+        void processor.wake();
+    }
+    const destination=`${repository.owner}/${repository.name}`;
+    return {status:"queued",message:`${added} ${added===1?"submission queued":"submissions queued"} for ${destination}.${
+        paused?" Automatic synchronization is paused.":""}`};
+}
+
+async function prepareCaptureSync(submissions,source){
+    const scope=await readQueueScope();
+    if(!scope.session || !await isCurrentSession(scope.session)){
+        return {syncMessage:"Connect GitHub in the extension popup, then capture again to synchronize."};
+    }
+    const observation=Promise.all(submissions.map((submission)=>statistics.observe(scope.accountId,submission)));
+    let sync;
+    let syncMessage;
+    if(!scope.repository){
+        syncMessage="Select a GitHub repository in the extension popup, then capture again to synchronize.";
+    }else if(await captureSyncApproved(scope)){
+        const result=await enqueueCaptures(scope,submissions).catch(queueAdmissionFailure);
+        syncMessage=result.message;
+    }else{
+        const {accountId,repository:{id,owner,name}}=scope;
+        sync={destination:{accountId,repository:{id,owner,name}},source:{...source,submissionIds:submissions.map(({submissionId})=>submissionId)}};
+    }
+    const warnings=await observation;
+    return {sync,syncMessage:[syncMessage,...new Set(warnings)].filter(Boolean).join(" ")};
+}
+
+const confirmingCaptures=new Set();
+
+async function confirmCaptureSync(key){
+    if(confirmingCaptures.has(key)){
+        return {status:"failed",message:"This confirmation is already in progress."};
+    }
+    confirmingCaptures.add(key);
+    try{
+        await prepareSessionStorage();
+        const preview=(await chrome.storage.session.get(key))[key]?.sync;
+        if(!preview?.source?.submissionIds?.length){
+            return {status:"failed",message:"This confirmation expired. Press Alt+G to preview the submission again."};
+        }
+        const scope=await readQueueScope();
+        if(!sameQueueDestination(preview.destination,scope) || !await isCurrentSession(scope.session)){
+            return {status:"failed",message:"The GitHub destination changed. Press Alt+G to review the current destination."};
+        }
+        const submissions=await readVerifiedCaptures(preview.source);
+        if(submissions.length!==preview.source.submissionIds.length){
+            return {status:"failed",message:"The captured results changed. Press Alt+G to review them again."};
+        }
+        await saveCaptureSyncApproval(scope.accountId,scope.repository);
+        const result=await enqueueCaptures(scope,submissions);
+        await chrome.storage.session.remove(key).catch(()=>{});
+        return result;
+    }finally{
+        confirmingCaptures.delete(key);
+    }
 }
 
 async function openSampleNotes({accountId,repositoryId,defaultBranch,submission}){
@@ -634,7 +710,8 @@ async function executeSyncEntry({entry,pending}){
     function destinationChanged(){
         return Object.assign(new Error(syncSelectionChanged),{code:"destinationChanged"});
     }
-    if(!scope.canProcess || !sameQueueDestination(entry,scope) || !entry.submission.isSample){
+    if(!scope.canProcess || !sameQueueDestination(entry,scope) ||
+        (entry.submission.isSample?!scope.canProcessSamples:!await captureSyncApproved(scope))){
         throw destinationChanged();
     }
     const {session}=scope;
@@ -780,9 +857,10 @@ function runAction(action,input){
     }):operation.result;
 }
 
-chrome.commands?.onCommand.addListener(captureSubmission);
+chrome.commands?.onCommand.addListener((command,tab)=>captureSubmission(command,tab,prepareCaptureSync));
 chrome.tabs?.onRemoved?.addListener((tabId)=>{
     void closeFixtureSession(tabId).catch(()=>{});
+    void closeLeetCodeSession(tabId).catch(()=>{});
 });
 
 chrome.alarms?.onAlarm.addListener(({name})=>{
@@ -791,10 +869,7 @@ chrome.alarms?.onAlarm.addListener(({name})=>{
     }
 });
 
-async function recoverDevelopmentWork(){
-    if(!await isDevelopmentInstallation()){
-        return;
-    }
+async function recoverLocalWork(){
     await prepareRepositoryStorage();
     void statistics.recover().catch(()=>{});
     if((await readSyncQueue()).length){
@@ -802,20 +877,33 @@ async function recoverDevelopmentWork(){
     }
 }
 
-function startDevelopmentWork(){
-    void recoverDevelopmentWork().catch(()=>{});
+function startLocalWork(){
+    void recoverLocalWork().catch(()=>{});
 }
 
-chrome.runtime.onStartup?.addListener(startDevelopmentWork);
-chrome.runtime.onInstalled?.addListener(startDevelopmentWork);
-startDevelopmentWork();
+chrome.runtime.onStartup?.addListener(startLocalWork);
+chrome.runtime.onInstalled?.addListener(startLocalWork);
+startLocalWork();
 
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     if(handleFixtureSession(message,sender,sendResponse)){
         return true;
     }
-    if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL("src/popup/popup.html") ||
+    if(sender.id!==chrome.runtime.id ||
         (sender.origin!==undefined && sender.origin!==`chrome-extension://${chrome.runtime.id}`) || sender.frameId>0){
+        return;
+    }
+    const previewUrl=chrome.runtime.getURL("src/capture/preview.html");
+    if(message?.type==="github.confirmCaptureSync"){
+        const {key}=message;
+        if(typeof key!=="string" || !/^capture:[0-9a-f-]{36}$/.test(key) ||
+            (sender.url!==previewUrl && sender.url!==`${previewUrl}#${key}`)){
+            return;
+        }
+        confirmCaptureSync(key).catch(queueAdmissionFailure).then(sendResponse);
+        return true;
+    }
+    if(sender.url!==chrome.runtime.getURL("src/popup/popup.html")){
         return;
     }
     const action=typeof message==="string"?message:message?.type;
@@ -870,14 +958,15 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         runAction(action,{accountId,repositoryId,enabled}).then(sendResponse);
         return true;
     }
-    if(action==="github.sampleStatistics" || action==="github.setSampleStatistics"){
+    if(["github.sampleStatistics","github.setSampleStatistics","github.submissionStatistics","github.setSubmissionStatistics"].includes(action)){
         const {accountId,repositoryId,enabled}=message;
-        const setting=action==="github.setSampleStatistics";
+        const setting=action.startsWith("github.set");
+        const isSample=action.toLowerCase().includes("sample");
         if(!Number.isSafeInteger(accountId) || accountId<=0 || !Number.isSafeInteger(repositoryId) || repositoryId<=0 ||
             (setting && typeof enabled!=="boolean")){
             return;
         }
-        sampleStatistics({accountId,repositoryId,enabled:setting?enabled:undefined}).catch(()=>({message:setting?
+        submissionStatistics({accountId,repositoryId,isSample,enabled:setting?enabled:undefined}).catch(()=>({message:setting?
             "Leet2Git could not save the local statistics setting.":"Leet2Git could not load local statistics."})).then(sendResponse);
         return true;
     }
@@ -897,7 +986,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             runAction(action,{accountId,repositoryId,defaultBranch,submission}).then(sendResponse);
             return true;
         }
-        enqueueSample({accountId,repositoryId,submission}).catch(sampleQueueFailure).then(sendResponse);
+        enqueueSample({accountId,repositoryId,submission}).catch(queueAdmissionFailure).then(sendResponse);
         return true;
     }
     if(action==="github.createRepository"){

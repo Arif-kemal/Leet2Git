@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {runInNewContext} from "node:vm";
 import {getSampleSubmission} from "../dev/submission-samples.js";
 import {createCaptureSession} from "../src/capture/capture-session.js";
 import {createFixtureSessionStore} from "../src/capture/fixture-sessions.js";
@@ -192,6 +193,125 @@ test("the capture badge exposes state, shortcut, count, and keyboard tooltip dis
     assert.equal(badge.dataset.dismissed,"");
     badge.dispatchEvent(new Event("focus"));
     assert.equal(badge.dataset.dismissed,undefined);
+});
+
+test("the injected badge opens local attempts and survives layout changes on the same problem",()=>{
+    const document=fixtureDocument();
+    const create=document.createElement.bind(document);
+    document.createElement=(tag)=>Object.assign(create(tag),{
+        tag,style:{setProperty(name,value){this[name]=value;}},
+        append(...children){
+            for(const child of children){
+                child.remove();
+                child.parentNode=this;
+                this.children.push(child);
+            }
+        },
+        replaceChildren(...children){
+            for(const child of [...this.children]){child.remove();}
+            this.append(...children);
+        },
+        remove(){
+            if(this.parentNode){
+                this.parentNode.children=this.parentNode.children.filter((child)=>child!==this);
+                this.parentNode=undefined;
+            }
+        },
+        contains(child){return this===child || this.children.some((node)=>node.contains(child));},
+        focus(){document.activeElement=this;},
+        getBoundingClientRect(){return {width:124,height:28};}
+    });
+    document.documentElement=document.createElement("html");
+    document.body=document.createElement("body");
+    let submitRight=920;
+    const submit={textContent:"Submit",getAttribute:()=>null,checkVisibility:()=>true,
+        getBoundingClientRect:()=>({width:80,height:28,top:20,bottom:48,left:submitRight-80,right:submitRight})};
+    let controls=[submit];
+    document.querySelectorAll=(selector)=>selector.startsWith("button")?controls:[];
+    const navigation=new EventTarget();
+    const location={origin:"https://leetcode.com",pathname:"/problems/two-sum/description/"};
+    let onMutation,layout,disconnected=false,styled=false;
+    const mount=runInNewContext(`(${mountCaptureIndicator})`,{
+        document,navigation,location,crypto,AbortController,innerWidth:1000,innerHeight:800,
+        MutationObserver:class{
+            constructor(callback){onMutation=callback;}
+            observe(){}
+            disconnect(){disconnected=true;}
+        },
+        ResizeObserver:class{observe(){} disconnect(){}},
+        addEventListener(){},requestAnimationFrame(callback){layout=callback;return 1;},
+        getComputedStyle:()=>({getPropertyValue:()=>styled?"1":""})
+    });
+    const render=(state)=>mount(null,{page:{path:location.pathname,problemSlug:"two-sum"},state});
+    assert.equal(render(),true);
+    const [host]=document.body.children;
+    const [badge,panel]=host.children;
+    const [label,tooltip]=badge.children;
+    assert.equal(badge.tag,"button");
+    assert.equal(badge.type,"button");
+    assert.equal(label.textContent,"Leet2Git · 0 captured");
+    assert.equal(badge.dataset.state,"inactive");
+    assert.equal(host.style.top,"54px");
+    assert.equal(host.style.left,"796px");
+    assert.equal(panel.hidden,true);
+
+    styled=true;
+    location.pathname="/problems/two-sum/submissions/123456/";
+    navigation.dispatchEvent(new Event("currententrychange"));
+    const attempts=[{submissionId:"123456",status:"Accepted",submittedAt:"Dec 18, 2026 09:44"},
+        {submissionId:"123457",status:"Wrong Answer",submittedAt:"Dec 18, 2026 09:47"}];
+    assert.equal(render({attempts,pendingDetails:true}),false);
+    assert.deepEqual(document.body.children,[host]);
+    assert.equal(host.children[0],badge);
+    assert.equal(badge.dataset.state,"attention");
+    assert.equal(label.textContent,"Leet2Git · 2 captured");
+    const [notice,list]=panel.children;
+    assert.deepEqual(list.children,[]);
+    badge.dispatchEvent(new Event("click"));
+    assert.equal(panel.hidden,false);
+    assert.equal(badge.attributes["aria-expanded"],"true");
+    assert.equal(badge.attributes["aria-controls"],panel.id);
+    assert.match(notice.textContent,/Problem details pending/);
+    assert.deepEqual(list.children.map(({textContent})=>textContent),[
+        "#123456 · Accepted · Dec 18, 2026 09:44","#123457 · Wrong Answer · Dec 18, 2026 09:47"]);
+    panel.dispatchEvent(Object.assign(new Event("keydown"),{key:"Escape"}));
+    assert.equal(panel.hidden,true);
+    assert.equal(document.activeElement,badge);
+    assert.deepEqual(list.children,[]);
+
+    render({attempts});
+    assert.equal(badge.dataset.state,"active");
+    badge.dispatchEvent(new Event("click"));
+    assert.equal(notice.hidden,true);
+    badge.dispatchEvent(new Event("click"));
+    assert.match(tooltip.textContent,/2 captured attempts · Alt\+G to capture/);
+    assert.doesNotMatch(tooltip.textContent,/capture active|sync/i);
+    controls=[];
+    onMutation([{target:document.body}]);
+    layout();
+    assert.equal(host.style.top,"auto");
+    assert.equal(host.style.bottom,"12px");
+    assert.equal(host.style.left,"12px");
+
+    controls=[submit];
+    submitRight=800;
+    document.body=document.createElement("body");
+    onMutation([{target:document.documentElement}]);
+    layout();
+    assert.deepEqual(document.body.children,[host]);
+    assert.equal(host.style.left,"676px");
+    assert.equal(label.textContent,"Leet2Git · 2 captured");
+
+    location.pathname="/problems/two-sum/submissions/";
+    navigation.dispatchEvent(new Event("currententrychange"));
+    location.pathname="/problems/two-sum/description/";
+    navigation.dispatchEvent(new Event("currententrychange"));
+    assert.deepEqual(document.body.children,[host]);
+    location.pathname="/contest/weekly-contest-1/problems/two-sum/";
+    navigation.dispatchEvent(new Event("currententrychange"));
+    assert.equal(document.body.children.length,0);
+    assert.equal(disconnected,true);
+    assert.equal(mount(null,{page:{path:"/problems/two-sum/description/",problemSlug:"two-sum"}}),false);
 });
 
 test("routes Alt+G, restores the selected fixture on reload, and removes it when the tab closes",async(context)=>{
