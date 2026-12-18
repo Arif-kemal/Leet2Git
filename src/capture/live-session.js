@@ -137,7 +137,8 @@ export function createLiveCapture(saveReadout,prepareCapture){
         const note=result.sync?"Review the GitHub destination before the first synchronization.":
             result.syncMessage || (submissionId || readout.message || badge.pendingDetails?result.message:"Waiting for a completed result.");
         const recorded=!!readout.attempt && !!badge.attempts?.some(item=>item.submissionId===submissionId);
-        return {active:true,recorded,badge:{...badge,active:true,review:!!result.sync,attention:undefined,note}};
+        const attention=badge.attention && (submissionId || readout.message || badge.pendingDetails)?note:undefined;
+        return {active:true,recorded,badge:{...badge,active:true,review:!!result.sync,attention,note}};
     }
 
     function handleMessage(message,sender,sendResponse){

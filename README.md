@@ -16,10 +16,10 @@ Use **Alt+G** to preview your own completed LeetCode practice submissions. The s
 
 1. In `chrome://extensions`, turn on **Developer mode** and load the Leet2Git folder with **Load unpacked**. If it is already installed, select **Reload**.
 2. On `leetcode.com`, open a problem's **Submissions** tab and select one of your completed attempts. Use a result at `/problems/<slug>/submissions/<id>/` and expand the submitted code if it is folded. Press **Alt+G** to read the result, even if it was completed earlier.
-3. If the problem details are hidden, switch to **Description** in the same tab and press **Alt+G** again. We join the visible details with results saved for that problem and tab. You can also press **Alt+G** on Description first. The preview and Leet2Git badge show the captured count. Select the badge near **Submit** or at the bottom left to see each attempt's ID, verdict, and displayed time. If the shortcut does not fire, check its assignment in `chrome://extensions/shortcuts`.
+3. If the problem details are hidden, switch to **Description** in the same tab and press **Alt+G** again. We join the visible details with results saved for that problem and tab. You can also press **Alt+G** on Description first. The preview and Leet2Git badge show the captured count. Select the cat in the bottom right (or bottom left if a control is in the way) to see each attempt's ID, verdict, and displayed time. If the shortcut does not fire, check its assignment in `chrome://extensions/shortcuts`.
 4. Repeat with an unsuccessful attempt. Try the shortcut on a contest page or the submissions list and check that the preview shows an error.
 
-Capture depends on the English submission layout and a valid absolute date and time. Leet2Git uses an explicit time zone when LeetCode provides one. Otherwise it uses the browser's local time zone on the submission date, including daylight saving time. The preview preserves the displayed time and shows when the zone was inferred. Each submission ID counts once per problem in the same tab. Browser session storage retains up to 32 result snapshots across that tab's problems. Press **Alt+G** again on an existing result or on **Description** to recheck saved attempts. The badge is green for saved attempts, amber when their problem details are pending, and gray when the count is zero.
+Capture depends on the English submission layout and a valid absolute date and time. Leet2Git uses an explicit time zone when LeetCode provides one. Otherwise it uses the browser's local time zone on the submission date, including daylight saving time. The preview preserves the displayed time and shows when the zone was inferred. Each submission ID counts once per problem in the same tab. Browser session storage retains up to 32 result snapshots across that tab's problems. Press **Alt+G** again on an existing result or on **Description** to recheck saved attempts. The number on the cat counts local captures, including failed attempts. Check the queue for GitHub sync status.
 
 When capture fails on a submission result, we open **Capture diagnostics** in the preview. It shows which fields we found and which checks failed. If the **Accepted** tab hides the **Description** tab, the problem title and difficulty may show as missing even when the verdict and submitted code are detected. A folded code block shows as incomplete.
 
@@ -32,6 +32,15 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 3. Click **Resume synchronization**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
 
 Approval is remembered for the GitHub account and repository shown in the preview. The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
+
+### Meet the capture cats
+
+- **Gray** sleeps when capture is off or manual capture has no saved attempts.
+- **Blue** watches for the first attempt in an active session.
+- **Mint** smiles when you have saved attempts, including Wrong Answer and Runtime Error.
+- **Orange** asks you to check details, review the GitHub destination, or resolve a capture issue.
+
+The cat changes expression when its state changes. The counter gives a small bounce on a new save. Both effects follow your system's reduced motion setting.
 
 ### Experimental capture sessions (Phase 4.5)
 
@@ -53,7 +62,7 @@ We use bundled samples to try a capture session. After reloading the unpacked ex
 
 We save the active problem and verified snapshots in `chrome.storage.session` by tab. Reload the fixture to check that the session and count return. Pressing **Alt+G** again, changing the problem, or closing the tab clears its session. Worker restarts use the saved state, and sessions have no idle timeout. We cap storage at 32 snapshots per tab and 512 KiB across the fixture. When a limit blocks a write, we keep the snapshots already saved.
 
-Hover over the capture badge or focus it with **Tab** for the attempt count and shortcut. Gray means inactive, green means active, and amber shows a check or storage issue.
+Hover over the cat or focus it with **Tab** for the attempt count and shortcut. Press **Escape** to dismiss the tooltip.
 
 ## Planned features
 

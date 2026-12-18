@@ -1,77 +1,115 @@
 .leet2git-capture-indicator{
     position:relative;
-    display:inline-flex;
-    align-items:center;
-    gap:.45rem;
-    padding:.25rem .6rem;
-    border:1px solid GrayText;
-    border-radius:999px;
-    font:500 .875rem/1.4 system-ui,sans-serif;
-    color:CanvasText;
-    background:Canvas;
-}
-.leet2git-capture-indicator::before{
-    content:"";
-    width:.55rem;
-    height:.55rem;
+    display:inline-block;
+    vertical-align:middle;
+    width:44px;
+    height:44px;
+    padding:0;
+    margin:0;
+    border:0;
     border-radius:50%;
-    background:GrayText;
+    font:500 13px/1.45 system-ui,sans-serif;
+    color:CanvasText;
+    background:transparent;
+    text-align:left;
 }
-.leet2git-capture-indicator[data-state="active"]::before{background:#25834f}
-.leet2git-capture-indicator[data-state="attention"]::before{background:#b3760a}
-.leet2git-capture-indicator:focus-visible{outline:2px solid Highlight;outline-offset:2px}
-.leet2git-capture-indicator-tip{
-    display:none;
+.leet2git-capture-label{
+    position:absolute;
+    width:1px;
+    height:1px;
+    overflow:hidden;
+    clip-path:inset(50%);
+    white-space:nowrap;
+}
+.leet2git-capture-indicator svg[data-cat]{
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    pointer-events:none;
+    filter:drop-shadow(0 1px 0 white) drop-shadow(0 2px 3px #25164033);
+    opacity:0;
+    transform:translateY(3px) scale(.78) rotate(-9deg);
+    transition:opacity .14s ease-out,transform .2s ease-in;
+}
+.leet2git-capture-indicator[data-state="active"] [data-cat="active"],
+.leet2git-capture-indicator[data-state="inactive"] [data-cat="inactive"],
+.leet2git-capture-indicator[data-state="attention"] [data-cat="attention"],
+.leet2git-capture-indicator[data-state="saved"] [data-cat="saved"]{
+    opacity:1;
+    transform:rotate(var(--tilt,0deg));
+    transition:opacity .16s ease-in,transform .4s cubic-bezier(.2,1.7,.35,1);
+}
+.leet2git-capture-indicator [data-cat="inactive"]{--tilt:-6deg}
+.leet2git-capture-indicator [data-cat="attention"]{--tilt:9deg}
+.leet2git-capture-count{
+    position:absolute;
+    right:-4px;
+    bottom:-2px;
+    box-sizing:border-box;
+    min-width:18px;
+    padding:0 3px;
+    border:1.5px solid white;
+    border-radius:12px;
+    text-align:center;
+    font:700 11px/16px system-ui,sans-serif;
+    font-variant-numeric:tabular-nums;
+    color:white;
+    background:#302844;
+}
+@media (prefers-reduced-motion:reduce){
+    .leet2git-capture-indicator svg[data-cat]{transition:none!important}
+}
+.leet2git-capture-indicator:focus-visible{outline:2px solid Highlight;outline-offset:4px}
+.leet2git-capture-indicator-tip,.leet2git-capture-attempts{
     position:absolute;
     z-index:1;
     inset-block-start:100%;
     inset-inline-start:0;
+    box-sizing:border-box;
     width:max-content;
-    max-width:min(18rem,85vw);
-    padding:.45rem .6rem;
-    border:1px solid GrayText;
-    border-radius:.4rem;
+    max-width:min(300px,100vw - 32px);
+    white-space:normal;
+    overflow-wrap:anywhere;
+    padding:10px 12px;
+    border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);
+    border-radius:12px;
+    box-shadow:0 4px 16px #25164020;
     background:Canvas;
     color:CanvasText;
-    font-weight:400;
+    font:400 13px/1.5 system-ui,sans-serif;
+    text-align:left;
 }
-.leet2git-capture-indicator:not([data-dismissed]):is(:hover,:focus) .leet2git-capture-indicator-tip{display:block}
+.leet2git-capture-indicator-tip{display:none}
+.leet2git-capture-indicator:not([data-dismissed],[aria-expanded="true"]):is(:hover,:focus) .leet2git-capture-indicator-tip{display:block}
 #leet2git-page-capture{
     --leet2git-capture-styled:1;
     pointer-events:none;
+    line-height:0;
 }
-#leet2git-page-capture .leet2git-capture-indicator{pointer-events:auto;cursor:pointer;white-space:nowrap}
+#leet2git-page-capture .leet2git-capture-indicator{pointer-events:auto;cursor:pointer}
 #leet2git-page-capture :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
-    box-sizing:border-box;
-    width:max-content;
-    max-width:min(19rem,var(--leet2git-panel-width));
-    white-space:normal;
-    overflow-wrap:anywhere;
-}
-#leet2git-page-capture[data-direction="up"] :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
     inset-block-start:auto;
     inset-block-end:100%;
+    max-height:min(240px,var(--leet2git-panel-height));
+    overflow:auto;
 }
 #leet2git-page-capture[data-align="end"] :is(.leet2git-capture-indicator-tip,.leet2git-capture-attempts){
     inset-inline-start:auto;
     inset-inline-end:0;
 }
-#leet2git-page-capture .leet2git-capture-indicator[aria-expanded="true"] .leet2git-capture-indicator-tip{display:none}
-.leet2git-capture-attempts{
-    position:absolute;
-    inset-block-start:100%;
-    inset-inline-start:0;
-    max-height:min(13rem,var(--leet2git-panel-height));
-    overflow:auto;
-    padding:.5rem .65rem;
-    border:1px solid GrayText;
-    border-radius:.4rem;
-    background:Canvas;
-    color:CanvasText;
-    font:400 .8rem/1.45 system-ui,sans-serif;
-    pointer-events:auto;
-}
+.leet2git-capture-attempts{pointer-events:auto}
 .leet2git-capture-attempts[hidden]{display:none}
 .leet2git-capture-attempts p,.leet2git-capture-attempts ul{margin:0;padding:0}
 .leet2git-capture-attempts li{list-style:none}
 .leet2git-capture-attempts li+li{margin-top:.3rem}
+.leet2git-capture-attempts button{
+    margin-top:8px;
+    padding:6px 10px;
+    border:none;
+    border-radius:8px;
+    color:white;
+    background:#453b67;
+    font:inherit;
+    cursor:pointer;
+}

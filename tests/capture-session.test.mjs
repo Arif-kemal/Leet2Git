@@ -161,6 +161,7 @@ function fixtureDocument(){
     return Object.assign(new EventTarget(),{
         hidden:false,
         createElement(){return element(this);},
+        createElementNS(namespace,tag){return this.createElement(tag);},
         querySelector(name){
             if(!nodes.has(name)){
                 nodes.set(name,this.createElement());
@@ -183,7 +184,7 @@ test("the capture badge exposes state, shortcut, count, and keyboard tooltip dis
     assert.equal(badge.dataset.state,"inactive");
     assert.match(tooltip.textContent,/0 captured attempts · Alt\+G to start capture/);
     update({active:true,count:2});
-    assert.equal(badge.dataset.state,"active");
+    assert.equal(badge.dataset.state,"saved");
     assert.match(tooltip.textContent,/2 captured attempts · Alt\+G to stop capture/);
     update({active:true,count:2,attention:"The capture storage limit was reached."});
     assert.equal(badge.dataset.state,"attention");
@@ -193,6 +194,40 @@ test("the capture badge exposes state, shortcut, count, and keyboard tooltip dis
     assert.equal(badge.dataset.dismissed,"");
     badge.dispatchEvent(new Event("focus"));
     assert.equal(badge.dataset.dismissed,undefined);
+});
+
+test("the four cat faces share one count and respect reduced motion",context=>{
+    const document=fixtureDocument();
+    const host=document.createElement("span");
+    const update=mountCaptureIndicator(host);
+    const [badge]=host.children;
+    const faces=badge.children.slice(2,6);
+    const counter=badge.children.at(-1);
+    assert.deepEqual(faces.map(face=>face.attributes["data-cat"]),["inactive","active","saved","attention"]);
+    assert.ok([...faces,counter].every(item=>item.attributes["aria-hidden"]==="true"));
+    let reduced=false,bounces=0;
+    counter.animate=()=>bounces++;
+    const original=globalThis.matchMedia;
+    globalThis.matchMedia=query=>({matches:reduced && query==="(prefers-reduced-motion: reduce)"});
+    context.after(()=>{
+        if(original){globalThis.matchMedia=original;}
+        else{delete globalThis.matchMedia;}
+    });
+    update({active:true,count:0});
+    assert.equal(badge.dataset.state,"active");
+    update({active:true,count:1});
+    update({active:true,count:1});
+    assert.equal(counter.textContent,"1");
+    assert.equal(bounces,1);
+    reduced=true;
+    update({active:true,count:2});
+    assert.equal(counter.textContent,"2");
+    assert.equal(bounces,1);
+    assert.equal(badge.dataset.state,"saved");
+    update({active:true,count:null});
+    assert.equal(counter.textContent,"?");
+    assert.equal(badge.dataset.state,"attention");
+    assert.equal(badge.children[2],faces[0]);
 });
 
 test("the injected badge opens local attempts and survives layout changes on the same problem",()=>{
@@ -219,15 +254,12 @@ test("the injected badge opens local attempts and survives layout changes on the
         },
         contains(child){return this===child || this.children.some((node)=>node.contains(child));},
         focus(){document.activeElement=this;},
-        getBoundingClientRect(){return {width:124,height:28};}
+        getBoundingClientRect(){return {width:44,height:44};}
     });
     document.documentElement=document.createElement("html");
     document.body=document.createElement("body");
-    let submitRight=920;
-    const submit={textContent:"Submit",getAttribute:()=>null,checkVisibility:()=>true,
-        getBoundingClientRect:()=>({width:80,height:28,top:20,bottom:48,left:submitRight-80,right:submitRight})};
-    let controls=[submit];
-    document.querySelectorAll=(selector)=>selector.startsWith("button")?controls:[];
+    let controls=[];
+    document.elementsFromPoint=()=>controls;
     const navigation=new EventTarget();
     const location={origin:"https://leetcode.com",pathname:"/problems/two-sum/description/"};
     let onMutation,layout,disconnected=false,styled=false;
@@ -251,8 +283,8 @@ test("the injected badge opens local attempts and survives layout changes on the
     assert.equal(badge.type,"button");
     assert.equal(label.textContent,"Leet2Git · 0 captured");
     assert.equal(badge.dataset.state,"inactive");
-    assert.equal(host.style.top,"54px");
-    assert.equal(host.style.left,"796px");
+    assert.equal(host.style.right,"16px");
+    assert.equal(host.dataset.align,"end");
     assert.equal(panel.hidden,true);
 
     styled=true;
@@ -280,34 +312,35 @@ test("the injected badge opens local attempts and survives layout changes on the
     assert.deepEqual(list.children,[]);
 
     render({attempts});
-    assert.equal(badge.dataset.state,"active");
+    assert.equal(badge.dataset.state,"saved");
     badge.dispatchEvent(new Event("click"));
     assert.equal(notice.hidden,true);
     badge.dispatchEvent(new Event("click"));
     assert.match(tooltip.textContent,/2 captured attempts · Alt\+G to capture/);
     assert.doesNotMatch(tooltip.textContent,/capture active|sync/i);
-    controls=[];
+    controls=[{closest:()=>true}];
     onMutation([{target:document.body}]);
     layout();
-    assert.equal(host.style.top,"auto");
-    assert.equal(host.style.bottom,"12px");
-    assert.equal(host.style.left,"12px");
+    assert.equal(host.style.bottom,"16px");
+    assert.equal(host.style.left,"16px");
+    assert.equal(host.dataset.align,"start");
 
-    controls=[submit];
-    submitRight=800;
+    controls=[];
     document.body=document.createElement("body");
     onMutation([{target:document.documentElement}]);
     layout();
     assert.deepEqual(document.body.children,[host]);
-    assert.equal(host.style.left,"676px");
+    assert.equal(host.style.right,"16px");
     assert.equal(label.textContent,"Leet2Git · 2 captured");
 
     render({active:true,attempts,review:true});
     assert.equal(label.textContent,"Leet2Git · Active · 2 captured");
+    assert.equal(badge.dataset.state,"attention");
     assert.equal(panel.children[2].hidden,false);
     assert.equal(panel.children[2].textContent,"Review GitHub destination");
     render({active:false,attempts});
     assert.equal(label.textContent,"Leet2Git · Stopped · 2 captured");
+    assert.equal(badge.dataset.state,"inactive");
     assert.equal(panel.children[2].hidden,true);
 
     location.pathname="/problems/two-sum/submissions/";
@@ -406,7 +439,7 @@ test("routes Alt+G, restores the selected fixture on reload, and removes it when
     storage.failRead=false;
     await shortcut();
     assert.equal(document.querySelector("#problem").value,otherProblem.problemSlug);
-    assert.equal(badge().dataset.state,"active");
+    assert.equal(badge().dataset.state,"saved");
     assert.match(tooltip(),/^1 captured attempt ·/);
     assert.equal(snapshots()[0].children[1].textContent,otherProblem.code);
     removed(tab.id);
