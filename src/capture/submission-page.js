@@ -194,8 +194,16 @@ export function readSubmissionPage(path,problemSlug,submissionId){
     const [submittedAt,dateTime]=timestamps.size===1?timestamps.values().next().value:[];
     diagnostics.submittedAt=submittedAt?detected:timestamps.size>1?"Invalid (conflicting submission timestamps)":
         "Missing (a displayed date and time is required)";
-    if(!validCode || !submittedAt){
-        return {problem,message:"Some submission checks failed.",diagnostics};
+    if(!submittedAt){
+        const message=timestamps.size>1?"LeetCode shows more than one submission time. Reopen the result and press Alt+G again.":
+            "Open a result that shows its submission date and time, then press Alt+G again.";
+        return {problem,message,diagnostics};
+    }
+    if(!validCode){
+        const message=candidates>1?"Leet2Git found more than one submitted code block. Open a single result and press Alt+G again.":
+            foldedCode?"Expand the full submitted code, then press Alt+G again.":
+                "Leet2Git could not read the full submitted code. Open the result with its code visible and press Alt+G again.";
+        return {problem,message,diagnostics};
     }
     return {problem,attempt:{problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})},diagnostics};
 }

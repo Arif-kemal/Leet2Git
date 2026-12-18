@@ -84,9 +84,10 @@ async function showPreview(){
     if(!result.submission){
         return;
     }
-    const {problemId,problemTitle,problemSlug,difficulty,language,status,submissionId,submittedAt,code}=result.submission;
+    const {problemId,problemTitle,problemSlug,difficulty,language,status,submissionId,submittedAt,timeZoneInferred,code}=result.submission;
     renderDetails(document.querySelector("#details"),[["Problem",`${problemId}. ${problemTitle}`],["Slug",problemSlug],["Difficulty",difficulty],
-        ["Language",language],["Status",status],["Submission ID",submissionId],["Submitted at",submittedAt??"Unavailable"]]);
+        ["Language",language],["Status",status],["Submission ID",submissionId],["Submitted at",submittedAt??"Unavailable"],
+        ...(timeZoneInferred?[["Time zone","Inferred from your browser for the submission date"]]:[])]);
     document.querySelector("#code").textContent=code;
     document.querySelector("#submission").hidden=false;
     message.hidden=!result.message;

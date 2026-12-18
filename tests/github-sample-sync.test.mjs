@@ -972,11 +972,15 @@ test("confirms a real destination once, then uses the persistent queue and real 
 
     await request(pauseMessage(true,otherRepository.id));
     const secondUrl=resultUrl.replace("123456","123457");
-    const second=await capture(secondUrl);
+    const timeText="Dec 18, 2026 14:43";
+    const second=await capture(secondUrl,{timeText});
     assert.equal(second.preview.sync,undefined);
     assert.match(second.preview.syncMessage,/queued for .*Ordinary-Repository/);
-    await capture(secondUrl);
+    assert.equal(second.preview.submission.submittedAt,timeText);
+    assert.equal(second.preview.submission.timeZoneInferred,true);
+    await capture(secondUrl,{timeText});
     assert.deepEqual(queuedEntries(local).map(({submission})=>submission.submissionId),["123457"]);
+    assert.equal(queuedEntries(local)[0].submission.submittedAt,new Date("2026-12-18T14:43:00").toISOString());
     assert.equal((await request(stats)).waiting,2);
     options.installType="development";
     await request(selectMessage(repository.id));
@@ -987,18 +991,25 @@ test("confirms a real destination once, then uses the persistent queue and real 
 
 test("requires fresh, unambiguous capture data before admitting a staged result",async(context)=>{
     const calls=mockGitHub(context);
-    const {request,capture,local}=await mockWorker(context);
+    const {request,capture,local,sessionData}=await mockWorker(context);
     const descriptionUrl="https://leetcode.com/problems/two-sum/description/";
-    for(const options of [{timeText:"2026-02-30 13:42 UTC"},{timeText:"2026-12-17 13:42"},{timeText:"2026-12-17 24:01Z"},
-        {dateTime:"2026-12-17T13:43:00Z"},{extraTime:"2026-12-17 14:42 UTC"},{extraTitle:"2. Another Problem"},{folded:true}]){
+    for(const options of [{timeText:"2026-02-30 13:42 UTC"},{timeText:"2026-12-17 24:01Z"},{dateTime:"2026-12-17T13:43:00Z"},
+        {extraTime:"2026-12-17 14:42 UTC"},{extraTitle:"2. Another Problem"},{folded:true}]){
         const {preview}=await capture(resultUrl,options);
         assert.equal(preview.sync,undefined);
     }
-    const staged=await capture(resultUrl.replace("123456","123458"),{hiddenDescription:true},43);
+    const timeText="Dec 18, 2026 14:43";
+    const staged=await capture(resultUrl.replace("123456","123458"),{hiddenDescription:true,timeText},43);
     assert.equal(staged.preview.sync,undefined);
     assert.match(staged.preview.message,/Open Description/);
+    const [legacy]=sessionData.captureLeetCodeSessions[43].problems["two-sum"].snapshots;
+    delete legacy.timestamp;
+    delete legacy.timeZoneInferred;
     const ready=await capture(descriptionUrl,{hiddenResult:true},43);
     assert.deepEqual(ready.preview.sync.source.submissionIds,["123458"]);
+    assert.equal(ready.preview.submission.submittedAt,timeText);
+    assert.equal(ready.preview.submission.timeZoneInferred,true);
+    assert.equal(ready.preview.submission.timestamp,new Date("2026-12-18T14:43:00").toISOString());
     const conflict=await capture(resultUrl.replace("123456","123458"),{sourceCode:"Conflicting code"},43);
     assert.match(conflict.preview.message,/different result data/);
     assertFailed(await request(ready.message,ready.sender),/captured results changed/i);

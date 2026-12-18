@@ -9,7 +9,7 @@ const storage=createSessionStorage("captureLeetCodeSessions",{
 const errors={
     limit:"Capture storage is full. Existing snapshots were kept.",storageError:"Capture storage is unavailable. Try again.",
     conflict:"This submission ID already has different result data.",problemConflict:"The problem details conflict with this tab's snapshots.",
-    incomplete:"The submission needs valid code and a consistent date and time.",tabClosed:"The tab closed before capture finished."
+    tabClosed:"The tab closed before capture finished."
 };
 
 export const closeLeetCodeSession=storage.close;
@@ -21,24 +21,50 @@ function problemSession(session,problemSlug){
     return session?.problemSlug===problemSlug?session:undefined;
 }
 
-function normalizeAttempt({problemSlug,submissionId,language,code,status,submittedAt,dateTime}){
+function normalizeAttempt({problemSlug,submissionId,language,code,status,submittedAt,dateTime},previous){
     if(typeof code!=="string" || !code.trim() || !code.isWellFormed() || code.includes("\0")){
-        throw new TypeError("The submission requires visible code.");
+        throw new TypeError("Expand the full submitted code on LeetCode, then press Alt+G again.");
     }
-    const timestamp=readSubmissionTime(submittedAt,dateTime);
-    return {problemSlug,submissionId,language,code,status,submittedAt,...(timestamp?{timestamp}:{})};
+    let time=readSubmissionTime(submittedAt,dateTime);
+    if(time.timeZoneInferred && previous?.timestamp && previous.submittedAt===submittedAt){
+        //keep the same instant if the browser's zone changes between captures
+        time={timestamp:previous.timestamp,timeZoneInferred:previous.timeZoneInferred??false};
+    }
+    return {problemSlug,submissionId,language,code,status,submittedAt,...time};
 }
 
-function refreshTimestamp(previous,{timestamp,...snapshot}){
-    //a fresh read can verify an older snapshot if its observed result still matches
-    return !!timestamp && !previous.timestamp && Object.entries(snapshot).every(([field,value])=>previous[field]===value);
+function refreshTimestamp(previous,{timestamp,timeZoneInferred,...snapshot}){
+    //keep the instant fixed once saved but allow a matching explicit time to confirm it
+    const consistent=!previous.timestamp || (previous.timestamp===timestamp &&
+        (previous.timeZoneInferred===undefined || !timeZoneInferred));
+    return consistent && Object.entries(snapshot).every(([field,value])=>previous[field]===value);
 }
 
-function verifiedSubmission(problem,{timestamp,...snapshot}){
+function revalidateTime(snapshot,issues){
+    if(snapshot.timeZoneInferred!==undefined){
+        return snapshot;
+    }
     try{
-        return normalizeSubmission({...problem,...snapshot,submittedAt:timestamp,isSample:false});
-    }catch{
-        //local previews can include results the synchronization model cannot represent
+        //older snapshots with a UTC instant already had an explicit zone
+        const time=snapshot.timestamp?{timeZoneInferred:false}:readSubmissionTime(snapshot.submittedAt);
+        return {...snapshot,...time};
+    }catch(error){
+        issues.set(snapshot.submissionId,error.message);
+        return snapshot;
+    }
+}
+
+function verifySubmission(current,snapshot,issue){
+    if(current.conflicts?.includes(snapshot.submissionId)){
+        return {issue:"This submission ID has conflicting captured results."};
+    }
+    if(issue){
+        return {issue};
+    }
+    try{
+        return {submission:normalizeSubmission({...current.problem,...snapshot,submittedAt:snapshot.timestamp,isSample:false})};
+    }catch(error){
+        return {issue:error.message};
     }
 }
 
@@ -55,6 +81,8 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
     }
     const scopedAttempt=!invalidProblem && !problemIssue && attempt?.problemSlug===problemSlug &&
         attempt.submissionId===submissionId?attempt:undefined;
+    const timeIssues=new Map();
+    let attemptIssue;
     const {session,outcome}=await storage.update(tabId,async(saved)=>{
         const same=problemSession(saved,problemSlug);
         if(!scopedAttempt && !incoming){
@@ -68,46 +96,65 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
             return {session:saved,outcome:"problemConflict"};
         }
         const verifiedProblem=!!incoming || same?.verifiedProblem===true;
-        const capture=createCaptureSession(same,normalizeAttempt,refreshTimestamp);
+        const previous=same?.snapshots.find((snapshot)=>snapshot.submissionId===submissionId);
+        const capture=createCaptureSession(same,(input)=>{
+            try{
+                return normalizeAttempt(input,previous);
+            }catch(error){
+                attemptIssue=error.message;
+                throw error;
+            }
+        },refreshTimestamp);
         if(!same){
             capture.toggle(problemSlug);
         }
         const outcome=scopedAttempt?capture.observe({problemSlug,resultVisible:true,candidates:[scopedAttempt]}):undefined;
         const conflicts=same?.conflicts??[];
         const newConflict=outcome==="conflict" && !conflicts.includes(submissionId);
-        if(errors[outcome] && !newConflict){
+        if((errors[outcome] || attemptIssue) && !newConflict){
             return {session:saved,outcome};
         }
-        if(same && verifiedProblem===(same.verifiedProblem===true) && outcome!=="captured" && !newConflict){
+        const snapshots=capture.status().snapshots;
+        const refreshed=!submissionId && incoming?snapshots.map((snapshot)=>revalidateTime(snapshot,timeIssues)):snapshots;
+        const revalidated=refreshed.some((snapshot,index)=>snapshot!==snapshots[index]);
+        if(same && verifiedProblem===(same.verifiedProblem===true) && outcome!=="captured" && !newConflict && !revalidated){
             return {session:saved,outcome};
         }
         //carry forward the earlier single-problem format when writing this tab again
         const problems=saved?.problems??(saved?{[saved.problemSlug]:saved}:{});
-        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:capture.status().snapshots,
+        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,
             ...(newConflict?{conflicts:[...conflicts,submissionId]}:conflicts.length?{conflicts}:{})};
         return {session:{problems:{...problems,[problemSlug]:current}},
-            outcome:!errors[outcome] && !same?.verifiedProblem && verifiedProblem && same?.snapshots.length?"completed":outcome};
+            outcome:!errors[outcome] && !same?.verifiedProblem && verifiedProblem && same?.snapshots.length?"completed":
+                revalidated?"revalidated":outcome};
     });
     const current=problemSession(session,problemSlug);
     const snapshots=current?.snapshots??[];
     const count=snapshots.length;
-    const saved=errors[outcome] || message?undefined:submissionId?snapshots.find((snapshot)=>snapshot.submissionId===submissionId):
-        outcome==="completed"?snapshots.at(-1):undefined;
+    const saved=errors[outcome] || attemptIssue || message?undefined:submissionId?snapshots.find((snapshot)=>snapshot.submissionId===submissionId):
+        outcome==="completed" || outcome==="revalidated"?snapshots.at(-1):undefined;
     const submission=saved && current?.problem?{...current.problem,...saved}:undefined;
     const pendingDetails=count>0 && !current?.verifiedProblem;
-    const attention=errors[outcome]??message??problemIssue??(invalidProblem?"The problem details could not be verified.":
+    const attention=errors[outcome]??attemptIssue??message??problemIssue??(invalidProblem?"The problem details could not be verified.":
         pendingDetails?"Result saved for this tab. Open Description and press Alt+G to add the problem details.":
         !incoming && !current?.problem?"The problem details are missing.":undefined);
     const note=outcome==="duplicate"?"This submission was already saved.":outcome==="completed"?
-        "Problem details were added to the saved results.":submission?"Submission saved locally.":
+        "Problem details were added to the saved results.":outcome==="revalidated"?"Saved submissions were checked again.":submission?"Submission saved locally.":
             incoming?"Problem details saved. Open a completed result and press Alt+G.":"Open a completed submission result to capture it.";
-    const details=outcome==="incomplete"?{...diagnostics,submittedAt:"Invalid (the date and time could not be verified)"}:diagnostics;
+    const details=attemptIssue?{...diagnostics,submittedAt:`Invalid (${attemptIssue})`}:diagnostics;
     const attempts=snapshots.map(({submissionId,status,submittedAt})=>({submissionId,status,submittedAt}));
     const candidates=attention || !current?.verifiedProblem?[]:submissionId?saved && scopedAttempt?[saved]:[]:incoming?snapshots:[];
-    const submissions=candidates.filter(({submissionId})=>!current.conflicts?.includes(submissionId))
-        .map((snapshot)=>verifiedSubmission(current.problem,snapshot)).filter(Boolean);
-    const remaining=candidates.length-submissions.length;
-    const syncMessage=remaining?`${remaining} ${remaining===1?"attempt needs":"attempts need"} an explicit time zone, consistent result data, and a supported language and verdict to sync.`:undefined;
+    const submissions=[],warnings=[];
+    for(const snapshot of candidates){
+        const {submissionId}=snapshot;
+        const {submission,issue}=verifySubmission(current,snapshot,timeIssues.get(submissionId));
+        if(submission){
+            submissions.push(submission);
+        }else{
+            warnings.push(`#${submissionId} · ${issue}`);
+        }
+    }
+    const syncMessage=warnings.join(" ") || undefined;
     return {result:{message:attention??note,submission,diagnostics:details,count,syncMessage},submissions,
         badge:{count,attempts,pendingDetails,...(attention?{attention}:{note})}};
 }
@@ -118,6 +165,6 @@ export async function readVerifiedCaptures({tabId,problemSlug,submissionIds}){
     if(!current?.verifiedProblem){
         return [];
     }
-    return current.snapshots.filter(({submissionId})=>submissionIds.includes(submissionId) && !current.conflicts?.includes(submissionId))
-        .map((snapshot)=>verifiedSubmission(current.problem,snapshot)).filter(Boolean);
+    return current.snapshots.filter(({submissionId})=>submissionIds.includes(submissionId))
+        .map((snapshot)=>verifySubmission(current,snapshot).submission).filter(Boolean);
 }

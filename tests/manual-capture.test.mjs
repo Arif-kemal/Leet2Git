@@ -371,12 +371,38 @@ test("refuses an unavailable or relative timestamp without adding an attempt",as
     const {preview,values,badges}=mockChrome(context,async()=>[{result:readDetail(options)}]);
     await captureSubmission("capture-submission",{id:42,url});
     assert.match(preview().diagnostics.submittedAt,/^Missing/);
+    assert.match(preview().message,/shows its submission date and time/);
     assert.deepEqual(values.captureLeetCodeSessions[42].problems["two-sum"].snapshots,[]);
     options={timeText:"a minute ago"};
     await captureSubmission("capture-submission",{id:42,url});
     assert.match(preview().diagnostics.submittedAt,/^Invalid/);
+    assert.match(preview().message,/valid submission date and time/);
     assert.deepEqual(values.captureLeetCodeSessions[42].problems["two-sum"].snapshots,[]);
     assert.equal(badges.at(-1).args[1].state.count,0);
+});
+
+test("keeps the original inferred instant when a saved result is captured in another browser time zone",async(context)=>{
+    const previousZone=process.env.TZ;
+    context.after(()=>{
+        if(previousZone===undefined){
+            delete process.env.TZ;
+        }else{
+            process.env.TZ=previousZone;
+        }
+    });
+    const timeText="Dec 18, 2026 14:43";
+    const {preview}=mockChrome(context,async()=>[{result:readDetail({timeText})}]);
+    const capture=()=>captureSubmission("capture-submission",{id:42,url});
+    process.env.TZ="America/New_York";
+    await capture();
+    assert.equal(preview().submission.timestamp,"2026-12-18T19:43:00.000Z");
+    process.env.TZ="Asia/Tokyo";
+    await capture();
+    assert.match(preview().message,/already saved/i);
+    assert.equal(preview().count,1);
+    assert.equal(preview().submission.timestamp,"2026-12-18T19:43:00.000Z");
+    assert.equal(preview().submission.submittedAt,timeText);
+    assert.equal(preview().submission.timeZoneInferred,true);
 });
 
 test("shows a simple error without injecting on contests and unsupported URLs",async(context)=>{
