@@ -237,6 +237,20 @@ test("publishes six commits for the eight development samples and preserves unmo
     assert.equal(contents.get("README.md"),"Root README\n");
 });
 
+test("preserves real accepted code when a later failed attempt is synchronized",async(context)=>{
+    const {contents,commits}=mockRepository(context);
+    const accepted={...getSampleSubmission("accepted"),isSample:false,submissionId:"123456",submittedAt:"2026-12-17T13:42:00Z"};
+    const failed={...accepted,submissionId:"123457",submittedAt:"2026-12-17T13:43:00Z",status:"Wrong Answer",code:"return None\n"};
+    assert.equal((await sync(accepted)).state,"synced");
+    assert.equal((await sync(failed)).state,"synced");
+    assert.equal((await sync(failed)).state,"unchanged");
+    assert.deepEqual(commits,[[solution,readme,metadata],[readme,metadata]]);
+    assert.equal(contents.get(solution),accepted.code);
+    const {retained,latest}=JSON.parse(contents.get(metadata)).languages.Python;
+    assert.equal(retained.submissionId,accepted.submissionId);
+    assert.equal(latest.submissionId,failed.submissionId);
+});
+
 test("rejects unsafe problem, repository, and branch values before looking up notes",async(context)=>{
     const fetch=context.mock.method(globalThis,"fetch",()=>{throw new Error("Unexpected GitHub request.");});
     const problem=getSampleSubmission("accepted");

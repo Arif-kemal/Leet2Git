@@ -1,74 +1,34 @@
 import {createCaptureSession} from "./capture-session.js";
+import {createSessionStorage} from "./session-storage.js";
 
-const storageKey="captureFixtureSessions";
-const encoder=new TextEncoder();
-const storageError="storageError";
+export function createFixtureSessionStore({tabIsOpen=async(tabId)=>!!await chrome.tabs.get(tabId).catch(()=>undefined),...options}={}){
+    const storage=createSessionStorage("captureFixtureSessions",options);
 
-export function createFixtureSessionStore({getStorage=()=>chrome.storage.session,maxBytes=512*1024,maxAttempts=32,
-    tabIsOpen=async(tabId)=>!!await chrome.tabs.get(tabId).catch(()=>undefined)}={}){
-    let pending=Promise.resolve();
-
-    function run(work){
-        //serialize fixture requests and tab cleanup around the saved state
-        const operation=pending.then(async()=>{
-            const storage=getStorage();
-            const saved=(await storage.get(storageKey))[storageKey]??{};
-            return work(storage,saved);
-        });
-        pending=operation.then(()=>{},()=>{});
-        return operation;
-    }
-
-    function save(storage,sessions){
-        return Object.keys(sessions).length?storage.set({[storageKey]:sessions}):storage.remove(storageKey);
-    }
-
-    function update(tabId,action,observation){
-        return run(async(storage,sessions)=>{
-            const saved=sessions[tabId];
-            const session=createCaptureSession(saved);
-            const prior={...session.status(),problemSlug:saved?.problemSlug};
+    async function update(tabId,action,observation){
+        const {session,outcome}=await storage.update(tabId,async(saved)=>{
             if(action==="restore"){
-                return prior;
+                return {session:saved};
             }
             const {problemSlug}=observation;
+            const current=createCaptureSession(saved);
             if(action==="toggle"){
                 if(saved?.problemSlug!==problemSlug && !await tabIsOpen(tabId)){
-                    return {...prior,outcome:"tabClosed"};
+                    return {session:saved,outcome:"tabClosed"};
                 }
-                session.toggle(problemSlug);
+                current.toggle(problemSlug);
             }
-            const outcome=session.observe(observation);
-            const status=session.status();
+            const outcome=current.observe(observation);
             if(action==="toggle" || outcome==="captured" || outcome==="problemChanged"){
-                if(status.active){
-                    sessions[tabId]={problemSlug,snapshots:status.snapshots};
-                    if(status.snapshots.length>maxAttempts || encoder.encode(JSON.stringify(sessions)).length>maxBytes){
-                        return {...prior,outcome:"limit"};
-                    }
-                }else{
-                    delete sessions[tabId];
-                }
-                try{
-                    await save(storage,sessions);
-                }catch{
-                    return {...prior,outcome:storageError};
-                }
+                const {active,snapshots}=current.status();
+                return {session:active?{problemSlug,snapshots}:undefined,outcome};
             }
-            return {...status,problemSlug,outcome};
+            return {session:saved,outcome};
         });
+        const status={active:!!session,problemSlug:session?.problemSlug,snapshots:session?.snapshots??[]};
+        return action==="restore"?status:{...status,outcome};
     }
 
-    function close(tabId){
-        return run(async(storage,sessions)=>{
-            if(Object.hasOwn(sessions,tabId)){
-                delete sessions[tabId];
-                await save(storage,sessions);
-            }
-        });
-    }
-
-    return {update,close};
+    return {update,close:storage.close};
 }
 
 const sessions=createFixtureSessionStore();
@@ -85,6 +45,6 @@ export function handleFixtureSession(message,sender,sendResponse){
         !/^[a-z0-9-]{1,128}$/.test(observation.problemSlug) || typeof observation.resultVisible!=="boolean")){
         return false;
     }
-    sessions.update(sender.tab.id,action,observation).then(sendResponse,()=>sendResponse({outcome:storageError}));
+    sessions.update(sender.tab.id,action,observation).then(sendResponse,()=>sendResponse({outcome:"storageError"}));
     return true;
 }

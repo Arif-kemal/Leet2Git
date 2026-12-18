@@ -37,7 +37,7 @@ Personal learning notes are off by default. In the unpacked development popup, e
 
 ## Personal statistics
 
-Offer opt-in statistics for submissions observed locally while collection is enabled. Show unique attempted and solved problems separately from submission counts, along with outcomes, languages, difficulty, activity, and progress toward a first accepted submission. The development popup records only sample activity and opens the view on request. [Chrome walkthrough](AUTHENTICATION.md#test-personal-statistics-in-chrome)
+Offer opt-in statistics for verified submissions observed locally while collection is enabled. Show unique attempted and solved problems separately from submission counts, along with outcomes, languages, difficulty, activity, and progress toward a first accepted submission. Development samples have a separate preference and view. [Chrome walkthrough](AUTHENTICATION.md#test-personal-statistics-in-chrome)
 
 ## Repository README index
 

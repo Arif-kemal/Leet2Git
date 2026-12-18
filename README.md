@@ -4,26 +4,34 @@ Leet2Git is a free, open-source, ad-free browser extension project for syncing L
 
 ## Development status
 
-The Manifest V3 extension supports a development-only GitHub connection through a local Node.js backend. In the development popup, users can opt in to learning notes and open the selected sample problem's `NOTES.md` in GitHub's editor. Notes belong to the repository user and remain outside synchronization. Users can also opt in to local statistics for development samples observed in their browser. Automated LeetCode integration is pending clarification of what the platform permits.
+The Manifest V3 extension uses a local Node.js backend for GitHub authentication during development. It can synchronize verified manual LeetCode captures and collect opt-in statistics in the browser. The development popup also has sample synchronization and learning notes.
 
 See the [local GitHub authentication setup](docs/AUTHENTICATION.md) for startup and Chrome testing instructions.
 
 See the [development roadmap](docs/ROADMAP.md) for future synchronization work.
 
-## Manual submission capture (Phase 4.0)
+## Manual submission capture and synchronization
 
-We added an **Alt+G** shortcut to preview your own completed LeetCode practice submissions. We use Chrome's temporary tab access to read the visible problem details and submitted code on the page. The preview is local and the capture flow makes no network requests.
+Use **Alt+G** to preview your own completed LeetCode practice submissions. The shortcut uses Chrome's temporary tab access to read the visible problem details and submitted code.
 
 1. In `chrome://extensions`, turn on **Developer mode** and load the Leet2Git folder with **Load unpacked**. If it is already installed, select **Reload**.
-2. On `leetcode.com`, open a problem's **Submissions** tab and select one of your completed attempts. Use a result at `/problems/<slug>/submissions/<id>/` with the problem title, difficulty, and full submitted code visible. If the problem details are hidden, place the **Description** and **Submissions** panes side by side. Expand the code if it is folded.
-3. Press **Alt+G** and compare the preview with the result page. Check the verdict, language, and code indentation. A displayed timestamp keeps its original format. If the shortcut does not fire, check its assignment in `chrome://extensions/shortcuts`.
+2. On `leetcode.com`, open a problem's **Submissions** tab and select one of your completed attempts. Use a result at `/problems/<slug>/submissions/<id>/` and expand the submitted code if it is folded. Press **Alt+G** to read the result, even if it was completed earlier.
+3. If the problem details are hidden, switch to **Description** in the same tab and press **Alt+G** again. We join the visible details with results saved for that problem and tab. You can also press **Alt+G** on Description first. The preview and Leet2Git badge show the captured count. Select the badge near **Submit** or at the bottom left to see each attempt's ID, verdict, and displayed time. If the shortcut does not fire, check its assignment in `chrome://extensions/shortcuts`.
 4. Repeat with an unsuccessful attempt. Try the shortcut on a contest page or the submissions list and check that the preview shows an error.
 
-The prototype depends on the English submission layout. It supports individual practice results on `leetcode.com`. Hidden fields, older URLs, and changed page layouts can produce an error.
+Capture depends on the English submission layout and a valid absolute date and time. The preview keeps the displayed time in its original format. Synchronization and statistics require an explicit time zone in the displayed timestamp or in the visible time element's machine-readable timestamp. A date and time without a verifiable zone remains a local preview. Each submission ID counts once per problem in the same tab. Browser session storage retains up to 32 result snapshots across that tab's problems. Press **Alt+G** again after refreshing or revisiting a problem to restore its count. The badge is green for saved attempts, amber when their problem details are pending, and gray when the count is zero.
 
 When capture fails on a submission result, we open **Capture diagnostics** in the preview. It shows which fields we found and which checks failed. If the **Accepted** tab hides the **Description** tab, the problem title and difficulty may show as missing even when the verdict and submitted code are detected. A folded code block shows as incomplete.
 
 Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps mounted after switching to **Description**. We count result panels, hidden panels, and submitted-code block candidates outside the editor. We check the navigation entries Chrome exposes for this tab for matching practice submission URLs. An ID found only in history is a candidate. The report shows counts and availability only.
+
+### Test synchronization in Chrome
+
+1. Start the local authentication backend, reload the unpacked extension, and connect GitHub. Select a private test repository with an initial commit and GitHub App write access. In the popup, enable local statistics and pause synchronization.
+2. Capture an **Accepted** result with a verifiable time zone. If needed, capture **Description** in the same tab to add problem details. Check that the preview shows the repository and submission ID before the queue changes. Click **Confirm GitHub synchronization**, then capture the same result again while paused. Check that the queue and statistics each show one submission.
+3. Click **Resume synchronization**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
+
+Approval is remembered for the GitHub account and repository shown in the preview. The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
 
 ### Local capture session prototype
 
@@ -35,7 +43,6 @@ Hover over the capture badge or focus it with **Tab** for the attempt count and 
 
 ## Planned features
 
-- Sync submissions to GitHub through its REST API.
 - Archive successful and unsuccessful submissions. For each problem, keep the latest successful solution, or the latest unsuccessful solution if no successful one exists.
 - Record submission results and error categories such as Wrong Answer, Runtime Error, and Time Limit Exceeded.
 - Organize solutions into Easy, Medium, and Hard directories, with problems sorted by their numerical IDs.

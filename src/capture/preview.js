@@ -20,13 +20,42 @@ function renderDetails(list,rows){
     }
 }
 
+function showSynchronization(key,result){
+    const status=document.querySelector("#sync-status");
+    if(result.syncMessage){
+        status.textContent=result.syncMessage;
+        status.hidden=false;
+    }
+    if(!result.sync){
+        return;
+    }
+    const {destination:{repository:{owner,name}},source:{submissionIds}}=result.sync;
+    const confirmation=document.querySelector("#sync-confirmation");
+    const button=document.querySelector("#sync-confirm");
+    const ids=submissionIds.map((submissionId)=>`#${submissionId}`).join(", ");
+    document.querySelector("#sync-destination").textContent=`Sync ${ids} to the default branch of ${owner}/${name}?`;
+    confirmation.hidden=false;
+    button.addEventListener("click",async()=>{
+        button.disabled=true;
+        status.hidden=false;
+        status.textContent="Saving to the synchronization queue…";
+        const response=await chrome.runtime.sendMessage({type:"github.confirmCaptureSync",key}).catch(()=>undefined);
+        status.textContent=response?.message??"Leet2Git could not confirm synchronization. Check the queue or try again.";
+        confirmation.hidden=response?.status==="queued";
+        button.disabled=confirmation.hidden;
+    });
+    window.addEventListener("pagehide",()=>{void chrome.storage.session.remove(key).catch(()=>{});},{once:true});
+}
+
 async function showPreview(){
     const key=location.hash.slice(1);
     if(!/^capture:[0-9a-f-]{36}$/.test(key)){
         throw new Error("Missing preview key.");
     }
     const {[key]:result}=await chrome.storage.session.get(key);
-    await chrome.storage.session.remove(key);
+    if(!result?.sync){
+        await chrome.storage.session.remove(key);
+    }
     if(!result){
         throw new Error("Preview expired.");
     }
@@ -34,12 +63,25 @@ async function showPreview(){
     if(report){
         const diagnostics=document.querySelector("#diagnostics");
         const fields=result.descriptionDiagnostics?descriptionFields:submissionFields;
-        renderDetails(document.querySelector("#checks"),fields.map(([label,key])=>[label,String(report[key]??"Unavailable")]));
-        diagnostics.open=!!result.message;
+        const checks=document.querySelector("#checks");
+        renderDetails(checks,fields.map(([label,key])=>[label,String(report[key]??"Unavailable")]));
+        if(result.descriptionDiagnostics && result.diagnostics){
+            renderDetails(checks,submissionFields.filter(([,key])=>Object.hasOwn(result.diagnostics,key))
+                .map(([label,key])=>[label,result.diagnostics[key]]));
+        }
+        diagnostics.open=!!result.message && !result.submission;
         diagnostics.hidden=false;
     }
     if(result.message){
         message.textContent=result.message;
+    }
+    if(Number.isInteger(result.count)){
+        const count=document.querySelector("#capture-count");
+        count.textContent=`${result.count} captured ${result.count===1?"attempt":"attempts"}`;
+        count.hidden=false;
+    }
+    showSynchronization(key,result);
+    if(!result.submission){
         return;
     }
     const {problemId,problemTitle,problemSlug,difficulty,language,status,submissionId,submittedAt,code}=result.submission;
@@ -47,7 +89,7 @@ async function showPreview(){
         ["Language",language],["Status",status],["Submission ID",submissionId],["Submitted at",submittedAt??"Unavailable"]]);
     document.querySelector("#code").textContent=code;
     document.querySelector("#submission").hidden=false;
-    message.hidden=true;
+    message.hidden=!result.message;
 }
 
 showPreview().catch(()=>{

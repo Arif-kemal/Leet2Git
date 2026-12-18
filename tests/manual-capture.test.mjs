@@ -5,13 +5,14 @@ import {runInNewContext} from "node:vm";
 import {inspectDescriptionPage} from "../src/capture/description-diagnostics.js";
 import {captureSubmission} from "../src/capture/manual-capture.js";
 import {readSubmissionPage} from "../src/capture/submission-page.js";
+import {mountCaptureIndicator} from "../src/capture/status-indicator.js";
 import {descriptionPage,descriptionUrl,resultUrl,tabNavigation} from "./fixtures/description-page.mjs";
 import {acceptedCode,failedCode,submissionDetail,url} from "./fixtures/submission-detail.mjs";
 
 const route=new URL(url);
 const args=[route.pathname,"two-sum","123456"];
 
-function readDetail(options,location=route){
+function readDetail(options,location=route,args=[location.pathname,"two-sum",location.pathname.match(/\d+(?=\/?$)/)?.[0]]){
     return runInNewContext(`(${readSubmissionPage})(...args)`,{document:submissionDetail(options),location,args});
 }
 
@@ -25,8 +26,8 @@ function inspectDescription(panels,navigation,location=descriptionRoute){
 }
 
 test("captures the rendered accepted submission with exact code and displayed timestamp",()=>{
-    const {submission,diagnostics}=structuredClone(readDetail());
-    assert.deepEqual(submission,{
+    const {attempt,problem,diagnostics}=structuredClone(readDetail());
+    assert.deepEqual({...problem,...attempt},{
         problemId:1,problemTitle:"Two Sum",problemSlug:"two-sum",difficulty:"Easy",language:"Python3",
         code:acceptedCode,status:"Accepted",submissionId:"123456",submittedAt:"2026-12-17 13:42 UTC"
     });
@@ -34,29 +35,30 @@ test("captures the rendered accepted submission with exact code and displayed ti
     assert.equal(diagnostics.submittedAt,"Detected");
 });
 
-test("captures completed failures with or without a displayed timestamp",()=>{
+test("reads completed failures and requires a displayed timestamp",()=>{
     for(const status of ["Wrong Answer","Runtime Error","Compile Error","Time Limit Exceeded","Memory Limit Exceeded"]){
-        const {submission}=readDetail({status});
-        assert.equal(submission.status,status);
-        assert.equal(submission.language,"JavaScript");
-        assert.equal(submission.code,failedCode);
-        assert.equal(submission.submittedAt,undefined);
+        const {attempt}=readDetail({status});
+        assert.equal(attempt.status,status);
+        assert.equal(attempt.language,"JavaScript");
+        assert.equal(attempt.code,failedCode);
     }
-    assert.equal(readDetail({status:"Wrong Answer",shownDate:true}).submission.submittedAt,"Dec 17, 2026 16:42");
+    assert.equal(readDetail({status:"Wrong Answer",shownDate:true}).attempt.submittedAt,"Dec 17, 2026 16:42");
+    const missing=readDetail({missingTime:true});
+    assert.equal(missing.attempt,undefined);
+    assert.match(missing.diagnostics.submittedAt,/^Missing/);
 });
 
 test("rejects incomplete results even when test cases, sample code, and a draft are present",()=>{
     for(const options of [{hiddenTitle:true},{hiddenDifficulty:true},{folded:true},{noSource:true},{blankCode:true},{noLanguage:true}]){
-        const {message,submission}=readDetail(options);
-        assert.match(message,/submission checks failed/);
-        assert.equal(submission,undefined);
+        const {attempt,problem}=readDetail(options);
+        assert.ok(!attempt || !problem);
     }
     for(const options of [{status:"Judging"},{ambiguous:true}]){
-        const {message,diagnostics,submission}=readDetail(options);
+        const {message,diagnostics,attempt}=readDetail(options);
         assert.match(message,/completed submission/);
         assert.match(diagnostics.status,/^Invalid/);
         assert.match(diagnostics.code,/^Not checked/);
-        assert.equal(submission,undefined);
+        assert.equal(attempt,undefined);
     }
 });
 
@@ -66,8 +68,9 @@ test("diagnoses a hidden or unmounted Description pane with the Accepted pane vi
         [{hiddenTitle:true,hiddenDifficulty:true},"Missing (matching title element is hidden)","Missing (matching difficulty element is hidden)"],
         [{noDescription:true},"Missing (no visible numbered title)","Missing (no visible difficulty label)"]
     ]){
-        const {diagnostics,submission}=structuredClone(readDetail(options));
-        assert.equal(submission,undefined);
+        const {diagnostics,attempt,problem}=structuredClone(readDetail(options));
+        assert.equal(problem,undefined);
+        assert.equal(attempt.code,acceptedCode);
         assert.deepEqual(diagnostics,{
             problemId:titleIssue,problemTitle:titleIssue,problemSlug:"Detected from URL",difficulty:difficultyIssue,
             language:"Detected",code:"Detected",status:"Detected",submissionId:"Detected from URL",submittedAt:"Detected"
@@ -76,8 +79,9 @@ test("diagnoses a hidden or unmounted Description pane with the Accepted pane vi
 });
 
 test("distinguishes invalid fields from missing fields without returning raw page text",()=>{
-    const {diagnostics,submission}=readDetail({titleText:"Unnumbered title",difficultyText:"Unexpected level",languageLabel:"Unknown language"});
-    assert.equal(submission,undefined);
+    const {diagnostics,attempt,problem}=readDetail({titleText:"Unnumbered title",difficultyText:"Unexpected level",languageLabel:"Unknown language"});
+    assert.equal(attempt,undefined);
+    assert.equal(problem,undefined);
     for(const field of ["problemId","problemTitle","difficulty","language"]){
         assert.match(diagnostics[field],/^Invalid/);
     }
@@ -93,23 +97,42 @@ test("distinguishes missing, folded, empty, and unsupported submitted code",()=>
         [{blankCode:true},"Incomplete (submitted code block is empty)"],
         [{unsupportedLayout:true},"Invalid (unsupported submitted code layout)"]
     ]){
-        const {diagnostics,submission}=readDetail(options);
+        const {diagnostics,attempt}=readDetail(options);
         assert.equal(diagnostics.code,expected);
-        assert.equal(submission,undefined);
+        assert.equal(attempt,undefined);
     }
 });
 
-async function renderPreview(result){
+async function renderPreview(result,sendMessage){
     const script=await readFile(new URL("../src/capture/preview.js",import.meta.url),"utf8");
     const key="capture:5e2e962b-294e-40f8-becb-988ade03a19f";
     const rows=[];
-    const nodes={"#message":{},"#diagnostics":{hidden:true},"#checks":{append:(...cells)=>rows.push(cells.map((cell)=>cell.textContent))},
-        "#submission":{hidden:true},"#code":{}};
+    let confirm;
+    const nodes={"#message":{},"#capture-count":{hidden:true},"#diagnostics":{hidden:true},
+        "#checks":{append:(...cells)=>rows.push(cells.map((cell)=>cell.textContent))},
+        "#submission":{hidden:true},"#details":{append(){}},"#code":{},"#sync-status":{hidden:true},
+        "#sync-destination":{},"#sync-confirmation":{hidden:true},"#sync-confirm":{addEventListener:(event,listener)=>{confirm=listener;}}};
     const document={querySelector:(selector)=>nodes[selector],createElement:()=>({})};
-    const chrome={storage:{session:{get:async()=>({[key]:result}),remove:async()=>{}}}};
-    await runInNewContext(script,{document,location:{hash:`#${key}`},chrome});
-    return {rows,nodes};
+    const chrome={storage:{session:{get:async()=>({[key]:result}),remove:async()=>{}}},runtime:{sendMessage}};
+    await runInNewContext(script,{document,location:{hash:`#${key}`},chrome,window:{addEventListener(){}}});
+    return {rows,nodes,confirm,key};
 }
+
+test("shows the destination and waits for the confirmation button before requesting synchronization",async()=>{
+    const messages=[];
+    const {nodes,confirm,key}=await renderPreview({sync:{destination:{repository:{owner:"owner",name:"solutions"}},
+        source:{submissionIds:["123456"]}}},async(message)=>{
+        messages.push(structuredClone(message));
+        return {status:"queued",message:"Submission queued."};
+    });
+    assert.equal(nodes["#sync-destination"].textContent,"Sync #123456 to the default branch of owner/solutions?");
+    assert.equal(nodes["#sync-confirmation"].hidden,false);
+    assert.deepEqual(messages,[]);
+    await confirm();
+    assert.deepEqual(messages,[{type:"github.confirmCaptureSync",key}]);
+    assert.equal(nodes["#sync-confirmation"].hidden,true);
+    assert.equal(nodes["#sync-status"].textContent,"Submission queued.");
+});
 
 test("opens diagnostics in the existing preview when capture fails",async()=>{
     const result=readDetail({hiddenDescription:true,folded:true});
@@ -172,9 +195,12 @@ test("distinguishes ambiguous panel IDs, history-only IDs, and unavailable histo
 
 test("stops the page read when the tab navigated between the command and injection",()=>{
     for(const redirected of [url.replace("123456","123457"),url.replace("leetcode.com","example.com")]){
-        assert.match(readDetail({},new URL(redirected)).message,/page changed/);
+        assert.match(readDetail({},new URL(redirected),args).message,/page changed/);
     }
     assert.match(inspectDescription([],tabNavigation([]),new URL(resultUrl)).message,/page changed/);
+    const mismatched=readDetail({panelId:"123457"});
+    assert.equal(mismatched.attempt,undefined);
+    assert.match(mismatched.diagnostics.submissionId,/different ID/);
 });
 
 test("registers the command with only temporary LeetCode access",async()=>{
@@ -190,43 +216,167 @@ test("registers the command with only temporary LeetCode access",async()=>{
 function mockChrome(context,executeScript){
     const values={};
     const origin="chrome-extension://example/";
-    const windows=[];
-    globalThis.chrome={scripting:{executeScript},storage:{session:{
-        async set(items){Object.assign(values,items);}
+    const windows=[],badges=[],styles=[];
+    globalThis.chrome={tabs:{get:async(id)=>({id})},scripting:{
+        async executeScript(request){
+            if(request.func===mountCaptureIndicator){
+                badges.push(request);
+                return [{result:true}];
+            }
+            return executeScript(request);
+        },
+        async insertCSS(request){styles.push(request);}
+    },storage:{session:{
+        async get(key){return {[key]:structuredClone(values[key])};},
+        async set(items){Object.assign(values,structuredClone(items));},
+        async remove(key){delete values[key];}
     }},runtime:{getURL:(path)=>origin+path,sendMessage:async()=>{}},windows:{
         async create(window){windows.push(window);}
     }};
     context.after(()=>delete globalThis.chrome);
-    return {values,windows};
+    return {values,windows,badges,styles,preview:()=>values[windows.at(-1).url.split("#")[1]]};
 }
 
-test("injects once into the invoking tab and puts the result in a local preview",async(context)=>{
-    const {values,windows}=mockChrome(context,async({target,func,args:scriptArgs})=>{
+test("stores a completed result on demand and shows its count without exposing the code to the badge",async(context)=>{
+    const {preview,windows,badges,styles}=mockChrome(context,async({target,func,args:scriptArgs})=>{
         assert.deepEqual(target,{tabId:42});
         assert.equal(func,readSubmissionPage);
         assert.deepEqual(scriptArgs,args);
-        return [{result:readDetail()}];
+        return [{result:readDetail(),documentId:"result-document"}];
     });
     await captureSubmission("capture-submission",{id:42,url:`${url}?envType=daily-question#history`});
-    const [key]=Object.keys(values);
-    assert.equal(values[key].submission.code,acceptedCode);
+    assert.equal(preview().submission.code,acceptedCode);
     assert.equal(windows.length,1);
     assert.equal(windows[0].type,"popup");
-    assert.equal(windows[0].url,`chrome-extension://example/src/capture/preview.html#${key}`);
+    assert.match(windows[0].url,/^chrome-extension:\/\/example\/src\/capture\/preview\.html#capture:/);
+    assert.deepEqual(badges[0].target,{tabId:42,documentIds:["result-document"]});
+    assert.deepEqual(styles[0].target,badges[0].target);
+    assert.equal(badges[0].args[1].state.count,1);
+    assert.doesNotMatch(JSON.stringify(badges[0].args),/class Solution/);
+    assert.deepEqual((await renderPreview(preview())).nodes["#capture-count"],{hidden:false,textContent:"1 captured attempt"});
 });
 
-test("opens a diagnostic-only preview for the Description URL",async(context)=>{
-    const {values,windows}=mockChrome(context,async({target,func,args})=>{
+test("opens diagnostics and reads only problem details on the Description URL",async(context)=>{
+    const {preview,windows}=mockChrome(context,async({target,func,args})=>{
         assert.deepEqual(target,{tabId:42});
-        assert.equal(func,inspectDescriptionPage);
         assert.deepEqual(args,descriptionArgs);
-        return [{result:inspectDescription([],tabNavigation([]))}];
+        if(func===inspectDescriptionPage){
+            return [{result:inspectDescription([],tabNavigation([]))}];
+        }
+        assert.equal(func,readSubmissionPage);
+        return [{result:readDetail({hiddenResult:true,noDescription:true},descriptionRoute,args)}];
     });
     await captureSubmission("capture-submission",{id:42,url:`${descriptionUrl}?envType=daily-question#tab`});
-    const [result]=Object.values(values);
+    const result=preview();
     assert.equal(result.submission,undefined);
     assert.equal(result.descriptionDiagnostics.matchingHistoryUrls,0);
+    assert.deepEqual((await renderPreview(result)).nodes["#capture-count"],{hidden:false,textContent:"0 captured attempts"});
     assert.equal(windows.length,1);
+});
+
+test("completes staged attempts on Description and deduplicates across view changes",async(context)=>{
+    let options={hiddenDescription:true};
+    const {preview,values,badges}=mockChrome(context,async({func,args})=>{
+        const [path,slug,id]=args;
+        assert.equal(slug,"two-sum");
+        if(func===inspectDescriptionPage){
+            return [{result:inspectDescription([{submittedCode:false}],tabNavigation([resultUrl]))}];
+        }
+        const location=new URL(path,route.origin);
+        return [{result:readDetail(id?options:{hiddenResult:true},location,args)}];
+    });
+    const open=(url,id=42)=>captureSubmission("capture-submission",{id,url});
+    const description="https://leetcode.com/problems/two-sum/description/";
+    const snapshots=()=>values.captureLeetCodeSessions[42].problems["two-sum"].snapshots;
+    await open(url);
+    assert.equal(preview().submission,undefined);
+    assert.match(preview().message,/Result saved .* open Description/i);
+    assert.equal(preview().count,1);
+    assert.equal(badges.at(-1).args[1].state.count,1);
+    assert.equal(badges.at(-1).args[1].state.pendingDetails,true);
+    options={hiddenDescription:true,draftCode:"A changed draft"};
+    await open(url);
+    assert.equal(snapshots().length,1);
+    await open(url.replace("123456","123457"));
+    options={hiddenDescription:true,status:"Wrong Answer",shownDate:true};
+    await open(url.replace("123456","123458"));
+    assert.deepEqual(snapshots().map(({code})=>code),[acceptedCode,acceptedCode,failedCode]);
+
+    await open(description,43);
+    assert.equal(preview().submission,undefined);
+    assert.equal(badges.at(-1).args[1].state.count,0);
+    await open(description);
+    assert.equal(preview().submission.submissionId,"123458");
+    assert.equal(preview().submission.submittedAt,"Dec 17, 2026 16:42");
+    assert.equal(badges.at(-1).args[1].state.count,3);
+    assert.equal(badges.at(-1).args[1].state.pendingDetails,false);
+
+    options={hiddenDescription:true,draftCode:"Another edited draft"};
+    await open(url);
+    assert.equal(preview().submission.code,acceptedCode);
+    assert.match(preview().message,/already saved/);
+    assert.equal(badges.at(-1).args[1].state.count,3);
+    options={hiddenDescription:true,sourceCode:"An inconsistent result"};
+    await open(url);
+    assert.equal(preview().submission,undefined);
+    assert.match(preview().message,/different result data/);
+    assert.equal(snapshots()[0].code,acceptedCode);
+});
+
+test("keeps both observed Accepted IDs with independent code and restores the count after a revisit",async(context)=>{
+    const first="2219633259",second="2219635326";
+    const secondCode=acceptedCode.replace("[0, 1]","[1, 0]");
+    let documentId="initial-document";
+    const {preview,values,badges}=mockChrome(context,async({func,args})=>{
+        const [path,slug,id]=args;
+        const location=new URL(path,route.origin);
+        const result=func===inspectDescriptionPage?{descriptionDiagnostics:{resultPanels:0}}:
+            readDetail({sourceCode:id===second?secondCode:acceptedCode,timeText:`2026-12-18 09:${id===second?"47":"44"}`,
+                titleText:slug==="sqrtx"?"69. Sqrt(x)":"1. Two Sum",hiddenDescription:!!id && id!==first},location,args);
+        return [{result,documentId}];
+    });
+    const open=(page)=>captureSubmission("capture-submission",{id:42,url:page});
+    const attemptUrl=(id)=>url.replace("123456",id);
+    const sessions=()=>values.captureLeetCodeSessions[42];
+    const badge=()=>badges.at(-1).args[1].state;
+    await open(attemptUrl(first));
+    assert.equal(preview().submission.code,acceptedCode);
+    values.captureLeetCodeSessions[42]=sessions().problems["two-sum"];
+    await open(attemptUrl(second));
+    assert.equal(preview().submission.code,secondCode);
+    assert.deepEqual(sessions().problems["two-sum"].snapshots.map(({submissionId,code})=>[submissionId,code]),
+        [[first,acceptedCode],[second,secondCode]]);
+    assert.deepEqual(badge().attempts,[[first,"09:44"],[second,"09:47"]].map(([submissionId,time])=>
+        ({submissionId,status:"Accepted",submittedAt:`2026-12-18 ${time}`})));
+    assert.doesNotMatch(JSON.stringify(badge()),/class Solution|return \[/);
+    assert.deepEqual((await renderPreview(preview())).nodes["#capture-count"],{hidden:false,textContent:"2 captured attempts"});
+
+    documentId="refreshed-document";
+    await open(attemptUrl(second));
+    assert.match(preview().message,/already saved/);
+    assert.equal(preview().count,2);
+    await open(descriptionUrl);
+    assert.equal(preview().count,0);
+    assert.deepEqual(badge().attempts,[]);
+
+    documentId="revisited-document";
+    await open(descriptionUrl.replace("sqrtx","two-sum"));
+    assert.equal(preview().count,2);
+    assert.deepEqual(badge().attempts.map(({submissionId})=>submissionId),[first,second]);
+    assert.deepEqual(Object.keys(sessions().problems),["two-sum","sqrtx"]);
+});
+
+test("refuses an unavailable or relative timestamp without adding an attempt",async(context)=>{
+    let options={missingTime:true};
+    const {preview,values,badges}=mockChrome(context,async()=>[{result:readDetail(options)}]);
+    await captureSubmission("capture-submission",{id:42,url});
+    assert.match(preview().diagnostics.submittedAt,/^Missing/);
+    assert.deepEqual(values.captureLeetCodeSessions[42].problems["two-sum"].snapshots,[]);
+    options={timeText:"a minute ago"};
+    await captureSubmission("capture-submission",{id:42,url});
+    assert.match(preview().diagnostics.submittedAt,/^Invalid/);
+    assert.deepEqual(values.captureLeetCodeSessions[42].problems["two-sum"].snapshots,[]);
+    assert.equal(badges.at(-1).args[1].state.count,0);
 });
 
 test("shows a simple error without injecting on contests and unsupported URLs",async(context)=>{

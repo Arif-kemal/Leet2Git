@@ -19,6 +19,10 @@ function matchesRequest(scope,{accountId,repositoryId}){
     return selectedScope(scope) && scope.accountId===accountId && scope.repository.id===repositoryId;
 }
 
+function eligibleDestination(entry,scope){
+    return scope.canProcess && sameQueueDestination(entry,scope) && (!entry.submission.isSample || scope.canProcessSamples!==false);
+}
+
 function scopeWarning(scope){
     return scope.accountId?"Select the original repository before continuing.":"Connect GitHub before synchronizing.";
 }
@@ -75,7 +79,7 @@ async function nextEntry(getScope,manual){
     if(!manual && await readAutomaticSyncPaused(scope.accountId,scope.repository.id)){
         return {paused:true};
     }
-    let candidates=entries.filter((entry)=>sameQueueDestination(entry,scope));
+    let candidates=entries.filter((entry)=>eligibleDestination(entry,scope));
     if(!candidates.length){
         return {};
     }
@@ -84,8 +88,11 @@ async function nextEntry(getScope,manual){
         return {};
     }
     //settle the earlier reference update before attempting any other entry for this repo
-    const interrupted=candidates.find(({id})=>id===pending?.queueId);
+    const interrupted=entries.find(({id})=>id===pending?.queueId);
     if(interrupted){
+        if(!eligibleDestination(interrupted,scope)){
+            return {};
+        }
         candidates=[interrupted];
     }
     if(manual){
@@ -351,14 +358,17 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         const nextRetryAt=rateLimit>Date.now()?rateLimit:undefined;
         const pending=scope.canProcess && visible.length?await readPendingReferenceUpdate(scope.repository.id):undefined;
         const foreignPending=pending?.accountId!==undefined && pending.accountId!==scope.accountId;
-        const projected=visible.map(({id,submission,state,failure,nextAt})=>({id,
-            label:`${submission.problemTitle} · ${submission.language} · ${submission.status}`,state,
-            message:syncQueueFailureMessages[failure],nextAt,canRetry:scope.canProcess && !foreignPending &&
-                nextRetryAt===undefined && retryableByUser({state,failure,nextAt})}));
+        const projected=visible.map((entry)=>{
+            const {id,submission,state,failure,nextAt}=entry;
+            return {id,
+                label:`${submission.problemTitle} · ${submission.language} · ${submission.status}`,state,
+                message:syncQueueFailureMessages[failure],nextAt,canRetry:eligibleDestination(entry,scope) && !foreignPending &&
+                    nextRetryAt===undefined && retryableByUser(entry)};
+        });
         const waitingMessage=foreignPending?"An earlier GitHub update is waiting for its original account.":
             !scope.accountId && waitingCount?"Waiting for GitHub authentication.":
             waitingCount?"Some submissions are waiting for their original GitHub account and repository.":
-            !scope.canProcess && visible.length?"Select the development test repository to continue.":undefined;
+            visible.some((entry)=>!eligibleDestination(entry,scope))?"Sample submissions require the unpacked extension and the development test repository.":undefined;
         return {available:true,accountId:scope.accountId,repositoryId:scope.repository?.id,entries:projected,waitingCount,waitingMessage,
             canControl,automaticPaused,running:!!running,nextRetryAt,
             lastResult:sameQueueDestination(lastCompleted?.scope,scope)?lastCompleted.result:undefined};
@@ -411,7 +421,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
                 return rateWaiting(rateLimit);
             }
             //only work that was eligible when the user clicked belongs to this pass
-            const ids=new Set(entries.filter((entry)=>sameQueueDestination(entry,scope) && dueAt(entry)<=startedAt).map(({id})=>id));
+            const ids=new Set(entries.filter((entry)=>eligibleDestination(entry,scope) && dueAt(entry)<=startedAt).map(({id})=>id));
             return ids.size?drain(undefined,{scope:{accountId:scope.accountId,repository:scope.repository},ids}):nothing;
         });
     }
@@ -421,7 +431,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         const scope=await getScope();
         const entries=await readSyncQueue();
         const entry=entries.find((item)=>item.id===id);
-        if(!scope.canProcess || !matchesRequest(scope,input) || !sameQueueDestination(entry,scope)){
+        if(!matchesRequest(scope,input) || !eligibleDestination(entry,scope)){
             return {status:"failed",message:scopeWarning(scope)};
         }
         const rateLimit=accountCooldown(entries,scope.accountId);

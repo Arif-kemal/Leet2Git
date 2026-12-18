@@ -42,6 +42,10 @@ const learningNotesButton=document.getElementById("github-toggle-learning-notes"
 const sampleNotesButton=document.getElementById("github-open-sample-notes");
 const sampleNotesStatus=document.getElementById("github-sample-notes-status");
 const statisticsToggle=document.getElementById("toggle-local-statistics");
+const statisticsOptions=document.getElementById("statistics-options");
+const statisticsSourceOption=document.getElementById("statistics-source-option");
+const statisticsSource=document.getElementById("statistics-source");
+const statisticsDescription=document.getElementById("statistics-description");
 const statisticsButton=document.getElementById("open-local-statistics");
 const statisticsSettingStatus=document.getElementById("statistics-setting-status");
 const statisticsSection=document.getElementById("local-statistics");
@@ -75,7 +79,7 @@ let savingReadmeIndex=false;
 let sampleRepository;
 let synchronizingSample=false;
 let sampleNotesBusy=false;
-let statisticsEnabled=false;
+let statisticsPreferences={};
 let savingStatistics=false;
 let latestStatisticsRequest=0;
 let runningQueueAction=false;
@@ -100,7 +104,8 @@ function resetRepositoryOptions(){
     sampleSyncSection.hidden=true;
     showLearningNotesSetting(false);
     sampleNotesStatus.textContent="";
-    showStatisticsSetting(false);
+    statisticsOptions.hidden=true;
+    statisticsPreferences={};
     closeStatistics();
     statisticsSettingStatus.textContent="";
     selectedRepositoryNotice.hidden=true;
@@ -127,8 +132,8 @@ function updateRepositoryControls(busy){
     sampleSyncButton.disabled=sampleSubmissionSelect.disabled || !sampleSubmissionSelect.value;
     learningNotesButton.disabled=sampleSubmissionSelect.disabled;
     sampleNotesButton.disabled=sampleNotesButton.hidden || sampleSyncButton.disabled;
-    statisticsToggle.disabled=sampleSubmissionSelect.disabled || savingStatistics;
-    statisticsButton.disabled=sampleSubmissionSelect.disabled;
+    statisticsToggle.disabled=busy || statisticsOptions.hidden || savingStatistics;
+    statisticsButton.disabled=busy || statisticsOptions.hidden;
     disconnectButton.disabled=creatingRepository || synchronizingSample || sampleNotesBusy || savingReadmeIndex || runningQueueAction || savingSyncPause;
     repositoryName.disabled=creatingRepository;
     repositoryVisibility.disabled=creatingRepository;
@@ -462,10 +467,13 @@ async function openSampleNotes(){
     updateRepositoryControls(loadingRepositories);
 }
 
-function showStatisticsSetting(enabled){
-    statisticsEnabled=enabled;
+function showStatisticsSetting(){
+    const source=statisticsSource.value;
+    const enabled=statisticsPreferences[source]===true;
     statisticsToggle.textContent=enabled?"Disable local statistics":"Enable local statistics";
     statisticsCollection.textContent=enabled?"Collection is on.":"Collection is off.";
+    statisticsDescription.textContent=source==="sample"?"Development samples observed while collection was on.":
+        "Verified LeetCode submissions observed in this browser while collection was on.";
 }
 
 async function toggleStatisticsSetting(){
@@ -473,21 +481,25 @@ async function toggleStatisticsSetting(){
         return;
     }
     const request=latestRepositoryRequest;
+    const source=statisticsSource.value;
     savingStatistics=true;
     statisticsToggle.disabled=true;
+    statisticsSource.disabled=true;
     statisticsSettingStatus.textContent="Saving local statistics setting…";
-    const result=await chrome.runtime.sendMessage({type:"github.setSampleStatistics",accountId:repositoryAccountId,
-        repositoryId:sampleRepository.id,enabled:!statisticsEnabled}).catch(()=>undefined);
+    const result=await chrome.runtime.sendMessage({type:source==="sample"?"github.setSampleStatistics":"github.setSubmissionStatistics",
+        accountId:repositoryAccountId,repositoryId:activeRepositoryId,enabled:!statisticsPreferences[source]}).catch(()=>undefined);
     savingStatistics=false;
+    statisticsSource.disabled=false;
     if(request===latestRepositoryRequest){
         if(typeof result?.statisticsEnabled==="boolean"){
-            showStatisticsSetting(result.statisticsEnabled);
+            statisticsPreferences[source]=result.statisticsEnabled;
+            showStatisticsSetting();
             statisticsSettingStatus.textContent="";
         }else{
             statisticsSettingStatus.textContent=result?.message??"Leet2Git could not confirm the local statistics setting.";
         }
     }
-    statisticsToggle.disabled=sampleSubmissionSelect.disabled;
+    statisticsToggle.disabled=statisticsButton.disabled;
 }
 
 function closeStatistics(){
@@ -512,8 +524,9 @@ async function toggleStatisticsView(){
     statisticsButton.setAttribute("aria-expanded","true");
     statisticsButton.textContent="Close local statistics";
     statisticsStatus.textContent="Loading local statistics…";
-    const result=(await chrome.runtime.sendMessage({type:"github.sampleStatistics",accountId:repositoryAccountId,
-        repositoryId:sampleRepository.id}).catch(()=>undefined))??{message:"Leet2Git could not load local statistics."};
+    const type=statisticsSource.value==="sample"?"github.sampleStatistics":"github.submissionStatistics";
+    const result=(await chrome.runtime.sendMessage({type,accountId:repositoryAccountId,
+        repositoryId:activeRepositoryId}).catch(()=>undefined))??{message:"Leet2Git could not load local statistics."};
     if(request===latestStatisticsRequest){
         const waiting=result.waiting?`${result.waiting} ${result.waiting===1?"observation is":"observations are"} awaiting storage confirmation.`:"";
         statisticsStatus.textContent=[result.message,result.warning,waiting].filter(Boolean).join(" ");
@@ -524,13 +537,20 @@ async function toggleStatisticsView(){
 }
 
 function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled,
-    statisticsEnabled:collectingStatistics}){
+    realStatisticsEnabled,statisticsEnabled:sampleStatisticsEnabled}){
     resetRepositoryOptions();
     if(selected){
         selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
         selectedRepositoryNotice.hidden=false;
         showReadmeIndexSetting(enabled===true);
         readmeIndexSection.hidden=false;
+        statisticsPreferences={submission:realStatisticsEnabled,sample:sampleStatisticsEnabled};
+        statisticsSourceOption.hidden=!sampleSyncOptions?.length;
+        if(statisticsSourceOption.hidden){
+            statisticsSource.value="submission";
+        }
+        showStatisticsSetting();
+        statisticsOptions.hidden=false;
     }else if(selectionUnavailable){
         selectedRepository.textContent="Your previously selected repository is unavailable.";
     }else{
@@ -547,7 +567,6 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
         }
         showSampleResult("Ready to sync");
         showLearningNotesSetting(learningNotesEnabled===true);
-        showStatisticsSetting(collectingStatistics===true);
         sampleSyncSection.hidden=false;
     }
     if(repositories.length===0){
@@ -766,6 +785,11 @@ learningNotesButton.addEventListener("click",toggleLearningNotes);
 sampleNotesButton.addEventListener("click",openSampleNotes);
 statisticsToggle.addEventListener("click",toggleStatisticsSetting);
 statisticsButton.addEventListener("click",toggleStatisticsView);
+statisticsSource.addEventListener("change",()=>{
+    closeStatistics();
+    statisticsSettingStatus.textContent="";
+    showStatisticsSetting();
+});
 createRepositoryForm.addEventListener("submit",(event)=>{
     event.preventDefault();
     if(!createRepositoryButton.disabled){

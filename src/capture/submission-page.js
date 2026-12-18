@@ -27,6 +27,73 @@ export function readSubmissionPage(path,problemSlug,submissionId){
         return node.tagName==="BR"?"\n":Array.from(node.childNodes,codeText).join("");
     }
 
+    const detected="Detected";
+
+    function readProblem(diagnostics){
+        const titles=document.querySelectorAll('.text-title-large, [data-cy="question-title"], h1');
+        const problemPath=`/problems/${problemSlug}`;
+        let title;
+        const matches=new Map();
+        let hiddenTitle=false,hiddenTitleTab=false,visibleTitleText=false;
+        for(const node of titles){
+            const link=node.matches("a[href]")?node:node.querySelector("a[href]");
+            if(link && (link.origin!==location.origin || ![problemPath,`${problemPath}/`,`${problemPath}/description/`].includes(link.pathname))){
+                continue;
+            }
+            if(!visible(node)){
+                hiddenTitle=true;
+                hiddenTitleTab||=inHiddenTab(node);
+                continue;
+            }
+            const text=node.innerText.trim();
+            visibleTitleText||=!!text;
+            const problem=text.match(/^([1-9]\d*)\.\s+(.+)$/);
+            if(problem){
+                matches.set(text,problem);
+                title??=node;
+            }
+        }
+        const [problem]=matches.values();
+        const problemId=Number(problem?.[1]);
+        const problemTitle=problem?.[2];
+        let titleIssue="Missing (no visible numbered title)";
+        if(hiddenTitleTab){
+            titleIssue="Missing (matching title is in a hidden tab)";
+        }else if(hiddenTitle){
+            titleIssue="Missing (matching title element is hidden)";
+        }else if(visibleTitleText){
+            titleIssue="Invalid (expected a numbered problem title)";
+        }
+        diagnostics.problemId=Number.isSafeInteger(problemId)?detected:problem?"Invalid (problem number is out of range)":titleIssue;
+        diagnostics.problemTitle=problemTitle?detected:titleIssue;
+        if(matches.size>1){
+            diagnostics.problemId=diagnostics.problemTitle="Invalid (conflicting problem titles)";
+        }
+        const problemPanel=title?.closest('.flexlayout__tab, [role="tabpanel"], main')??document;
+        const difficultyNodes=Array.from(problemPanel.querySelectorAll('[class*="text-difficulty-"], .text-sd-easy, .text-sd-medium, .text-sd-hard'));
+        const difficulties=difficultyNodes.map(shownText);
+        const levels=["Easy","Medium","Hard"].filter((level)=>difficulties.includes(level));
+        if(levels.length===1){
+            diagnostics.difficulty=detected;
+        }else if(levels.length>1){
+            diagnostics.difficulty="Invalid (conflicting difficulty labels)";
+        }else if(difficulties.some(Boolean)){
+            diagnostics.difficulty="Invalid (difficulty label is unrecognized)";
+        }else{
+            const hidden=difficultyNodes.filter((node)=>!visible(node));
+            diagnostics.difficulty=hidden.some(inHiddenTab)?"Missing (matching difficulty is in a hidden tab)":
+                hidden.length?"Missing (matching difficulty element is hidden)":"Missing (no visible difficulty label)";
+        }
+        if(matches.size===1 && Number.isSafeInteger(problemId) && levels.length===1){
+            return {problemId,problemTitle,problemSlug,difficulty:levels[0]};
+        }
+    }
+
+    if(submissionId===undefined){
+        const diagnostics={problemSlug:"Detected from URL"};
+        return {problem:readProblem(diagnostics),diagnostics};
+    }
+
     const verdictNodes=Array.from(document.querySelectorAll('[data-e2e-locator="submission-result"]'));
     const results=verdictNodes.filter(visible);
     const result=results.length===1?results[0]:undefined;
@@ -35,7 +102,6 @@ export function readSubmissionPage(path,problemSlug,submissionId){
         "Output Limit Exceeded","Presentation Error","Internal Error"];
     const verdict=shownText(result).toLowerCase();
     const status=statuses.find((value)=>value.toLowerCase()===verdict);
-    const detected="Detected";
     const diagnostics={problemSlug:"Detected from URL",submissionId:"Detected from URL",status:detected};
     if(!panel || !status){
         if(result && !status){
@@ -50,61 +116,22 @@ export function readSubmissionPage(path,problemSlug,submissionId){
             problemId:blocked,problemTitle:blocked,difficulty:blocked,language:blocked,code:blocked,submittedAt:blocked}};
     }
 
-    const titles=document.querySelectorAll('.text-title-large, [data-cy="question-title"], h1');
-    const problemPath=`/problems/${problemSlug}`;
-    let title,problem;
-    let hiddenTitle=false,hiddenTitleTab=false,visibleTitleText=false;
-    for(const node of titles){
-        const link=node.matches("a[href]")?node:node.querySelector("a[href]");
-        if(link && (link.origin!==location.origin || ![problemPath,`${problemPath}/`,`${problemPath}/description/`].includes(link.pathname))){
-            continue;
-        }
-        if(!visible(node)){
-            hiddenTitle=true;
-            hiddenTitleTab||=inHiddenTab(node);
-            continue;
-        }
-        const text=node.innerText.trim();
-        visibleTitleText||=!!text;
-        problem=text.match(/^([1-9]\d*)\.\s+(.+)$/);
-        if(problem){
-            title=node;
-            break;
-        }
-    }
-    const problemId=Number(problem?.[1]);
-    const problemTitle=problem?.[2];
-    let titleIssue="Missing (no visible numbered title)";
-    if(hiddenTitleTab){
-        titleIssue="Missing (matching title is in a hidden tab)";
-    }else if(hiddenTitle){
-        titleIssue="Missing (matching title element is hidden)";
-    }else if(visibleTitleText){
-        titleIssue="Invalid (expected a numbered problem title)";
-    }
-    diagnostics.problemId=Number.isSafeInteger(problemId)?detected:problem?"Invalid (problem number is out of range)":titleIssue;
-    diagnostics.problemTitle=problemTitle?detected:titleIssue;
-    const problemPanel=title?.closest('.flexlayout__tab, [role="tabpanel"], main')??document;
-    const difficultyNodes=Array.from(problemPanel.querySelectorAll('[class*="text-difficulty-"], .text-sd-easy, .text-sd-medium, .text-sd-hard'));
-    const difficulties=difficultyNodes.map(shownText);
-    const levels=["Easy","Medium","Hard"].filter((level)=>difficulties.includes(level));
-    if(levels.length===1){
-        diagnostics.difficulty=detected;
-    }else if(levels.length>1){
-        diagnostics.difficulty="Invalid (conflicting difficulty labels)";
-    }else if(difficulties.some(Boolean)){
-        diagnostics.difficulty="Invalid (difficulty label is unrecognized)";
-    }else{
-        const hidden=difficultyNodes.filter((node)=>!visible(node));
-        diagnostics.difficulty=hidden.some(inHiddenTab)?"Missing (matching difficulty is in a hidden tab)":
-            hidden.length?"Missing (matching difficulty element is hidden)":"Missing (no visible difficulty label)";
+    const problem=readProblem(diagnostics);
+    if([result,panel].some((node)=>{
+        const id=node.getAttribute("data-submission-id");
+        return id!==null && id!==submissionId;
+    })){
+        diagnostics.submissionId="Invalid (the result panel has a different ID)";
+        const blocked="Not checked (the submission ID does not match)";
+        return {problem,message:"The result panel does not match this submission URL.",diagnostics:{...diagnostics,
+            language:blocked,code:blocked,submittedAt:blocked}};
     }
 
     const languages=/^(?:C\+\+|C#|C|Java|Python(?:\s?3)?|JavaScript|TypeScript|PHP|Swift|Kotlin|Dart|Go|Ruby|Scala|Rust|Racket|Erlang|Elixir|OCaml|Bash|SQL|MySQL|MS SQL Server|PostgreSQL|Oracle|Pandas|React|Vanilla JS)$/i;
     const sources=[];
-    let hasLanguage=false,missingLanguage=false,invalidLanguage=false,foldedCode=false,unsupportedCode=false;
+    let candidates=0,hasLanguage=false,missingLanguage=false,invalidLanguage=false,foldedCode=false,unsupportedCode=false;
     const blocks=Array.from(panel.querySelectorAll("pre")).filter((pre)=>
-        visible(pre) && !pre.closest('.monaco-editor, .cm-editor, [role="dialog"], .z-overlay'));
+        visible(pre) && !pre.isContentEditable && !pre.closest('.monaco-editor, .cm-editor, .ace_editor, textarea, [role="dialog"], .z-overlay'));
     for(const pre of blocks){
         for(let block=pre;block!==panel;block=block.parentElement){
             const header=block.previousElementSibling;
@@ -115,9 +142,13 @@ export function readSubmissionPage(path,problemSlug,submissionId){
                     missingLanguage=true;
                 }else if(language){
                     invalidLanguage=true;
+                }else{
+                    continue;
                 }
-                continue;
+                candidates++;
+                break;
             }
+            candidates++;
             hasLanguage=true;
             //a folded preview can contain only part of the submitted source
             const expand=/^(?:view|show)\s+(?:more|full code)$/i;
@@ -133,14 +164,14 @@ export function readSubmissionPage(path,problemSlug,submissionId){
             break;
         }
     }
-    const source=sources.length===1?sources[0]:undefined;
+    const source=candidates===1?sources[0]:undefined;
     const hasCode=!!source?.code.trim();
     const validCode=hasCode && source.code.isWellFormed() && !source.code.includes("\0");
     diagnostics.language=hasLanguage?detected:invalidLanguage?"Invalid (code header language is unrecognized)":missingLanguage?
         "Missing (code header has no language)":"Missing (no matching submitted code header)";
     if(source){
         diagnostics.code=validCode?detected:hasCode?"Invalid (unsupported code characters)":"Incomplete (submitted code block is empty)";
-    }else if(sources.length>1){
+    }else if(candidates>1){
         diagnostics.code="Invalid (multiple submitted code blocks matched)";
     }else if(foldedCode){
         diagnostics.code="Incomplete (submitted code is folded)";
@@ -153,18 +184,18 @@ export function readSubmissionPage(path,problemSlug,submissionId){
     }
 
     const resultHeader=result.parentElement===panel?panel:result.parentElement.parentElement;
-    let submittedAt=Array.from(resultHeader.querySelectorAll("time"),shownText).find(Boolean);
-    if(!submittedAt){
-        for(const label of resultHeader.querySelectorAll("span")){
-            submittedAt=shownText(label).match(/\bsubmitted at\s+(.+)$/i)?.[1];
-            if(submittedAt){
-                break;
-            }
-        }
+    const times=Array.from(resultHeader.querySelectorAll("time")).flatMap((node)=>{
+        const text=shownText(node);
+        return text?[[text,node.getAttribute("datetime")]]:[];
+    });
+    const labels=times.length?[]:Array.from(resultHeader.querySelectorAll("span"),(node)=>shownText(node)
+        .match(/\bsubmitted at\s+(.+)$/i)?.[1]).filter(Boolean).map((text)=>[text,null]);
+    const timestamps=new Map([...times,...labels].map((time)=>[JSON.stringify(time),time]));
+    const [submittedAt,dateTime]=timestamps.size===1?timestamps.values().next().value:[];
+    diagnostics.submittedAt=submittedAt?detected:timestamps.size>1?"Invalid (conflicting submission timestamps)":
+        "Missing (a displayed date and time is required)";
+    if(!validCode || !submittedAt){
+        return {problem,message:"Some submission checks failed.",diagnostics};
     }
-    diagnostics.submittedAt=submittedAt?detected:"Missing (optional)";
-    if(!Number.isSafeInteger(problemId) || levels.length!==1 || !validCode){
-        return {message:"Some submission checks failed.",diagnostics};
-    }
-    return {submission:{problemId,problemTitle,problemSlug,difficulty:levels[0],...source,status,submissionId,submittedAt},diagnostics};
+    return {problem,attempt:{problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})},diagnostics};
 }

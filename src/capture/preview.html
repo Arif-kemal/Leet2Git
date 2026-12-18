@@ -18,6 +18,13 @@
 <body>
     <h1>Submission capture preview</h1>
     <p id="message" role="status">Loading preview…</p>
+    <p id="capture-count" hidden></p>
+    <p id="sync-status" role="status" hidden></p>
+    <section id="sync-confirmation" aria-label="GitHub synchronization" hidden>
+        <p id="sync-destination"></p>
+        <p>Anyone with repository access can see the synchronized code. Future verified Alt+G captures will use this repository when it is selected.</p>
+        <button id="sync-confirm" type="button" aria-describedby="sync-destination">Confirm GitHub synchronization</button>
+    </section>
     <section id="submission" hidden>
         <dl id="details"></dl>
         <pre aria-label="Submitted code" tabindex="0"><code id="code"></code></pre>

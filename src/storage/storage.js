@@ -70,6 +70,15 @@ export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch}){
     return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch}});
 }
 
+export async function readCaptureSyncApproval(accountId,repositoryId){
+    const key=`githubCaptureSyncApproval:${accountId}:${repositoryId}`;
+    return (await chrome.storage.local.get(key))[key];
+}
+
+export function saveCaptureSyncApproval(accountId,{id,owner,name}){
+    return chrome.storage.local.set({[`githubCaptureSyncApproval:${accountId}:${id}`]:{accountId,repository:{id,owner,name}}});
+}
+
 export async function readAutomaticSyncPaused(accountId,repositoryId){
     const key=`githubAutomaticSyncPaused:${accountId}:${repositoryId}`;
     return (await chrome.storage.local.get(key))[key]===true;

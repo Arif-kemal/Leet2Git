@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {runInNewContext} from "node:vm";
 import {sampleOptions} from "../dev/submission-samples.js";
+import {readSubmissionPage} from "../src/capture/submission-page.js";
 import {authBackendUrl} from "../src/github/oauth.js";
+import {acceptedCode,submissionDetail,url as resultUrl} from "./fixtures/submission-detail.mjs";
 
 const token="ghu_sync_fixture";
 const user={id:42,login:"Arif-kemal"};
@@ -91,6 +94,8 @@ async function mockWorker(context){
     const events={};
     const notifications=[];
     const tabs=[];
+    const windows=[];
+    let captureOptions;
     function event(name){
         return {addListener:(callback)=>{events[name]=callback;}};
     }
@@ -117,7 +122,17 @@ async function mockWorker(context){
     globalThis.chrome={
         storage:{session:storageArea(sessionData),local:storageArea(local)},
         management:{getSelf:async()=>options},
-        tabs:{create:async({url})=>{tabs.push(url);}},
+        tabs:{create:async({url})=>{tabs.push(url);},get:async(id)=>({id})},
+        commands:{onCommand:event("command")},
+        windows:{create:async({url})=>{windows.push(url);}},
+        scripting:{async executeScript({func,args}){
+            if(func!==readSubmissionPage){
+                return [];
+            }
+            const location=new URL(args[0],resultUrl);
+            const document=submissionDetail(captureOptions);
+            return [{result:runInNewContext(`(${func})(...args)`,{args,location,document})}];
+        }},
         alarms:{
             async create(name,{when,delayInMinutes}){
                 alarms.set(name,{name,scheduledTime:when??clock.now+delayInMinutes*60000});
@@ -161,7 +176,14 @@ async function mockWorker(context){
         alarms.delete(name);
         await events.alarm(alarm);
     }
-    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs};
+    async function capture(url=resultUrl,options={},id=42){
+        captureOptions=options;
+        await events.command("capture-submission",{id,url});
+        const previewUrl=windows.at(-1);
+        const key=new URL(previewUrl).hash.slice(1);
+        return {preview:sessionData[key],message:{type:"github.confirmCaptureSync",key},sender:{...popupSender,url:previewUrl}};
+    }
+    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs,capture};
 }
 
 function mockGitHub(context,routes={},authorizationCalls){
@@ -900,6 +922,89 @@ test("a slow or failed statistics save allows synchronization to publish",async(
     assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
     assert.equal(local.statisticsPending,undefined);
     assert.deepEqual(queuedEntries(local),[]);
+});
+
+test("confirms a real destination once, then uses the persistent queue and real statistics",async(context)=>{
+    const otherPath=`/repos/${user.login}/${otherRepository.name}`;
+    const routes={...authRoutes(),...Object.fromEntries(Object.entries(gitRoutes())
+        .map(([path,route])=>[path.replace(repoPath,otherPath),route])),[`GET ${otherPath}`]:()=>Response.json(otherRepository)};
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local,options,restart,fireAlarm,alarms}=await mockWorker(context);
+    options.installType="normal";
+    await request(selectMessage(otherRepository.id));
+    const scope={accountId:user.id,repositoryId:otherRepository.id};
+    const stats={type:"github.submissionStatistics",...scope};
+    assert.equal((await request(stats)).collecting,false);
+    assert.deepEqual(await request({...stats,type:"github.setSubmissionStatistics",enabled:true}),{statisticsEnabled:true});
+    await request(pauseMessage(true,otherRepository.id));
+    const before=calls.length;
+    const first=await capture(resultUrl,{timeText:"2026-12-17 16:42",dateTime:"2026-12-17T16:42:15+03:00"});
+    assert.equal(first.preview.sync.destination.repository.name,otherRepository.name);
+    assert.deepEqual(first.preview.sync.source.submissionIds,["123456"]);
+    assert.equal((await request(stats)).waiting,1);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(calls.length,before);
+    assert.equal(await request(first.message),undefined);
+    assert.equal(await request(first.message,{...first.sender,frameId:1}),undefined);
+    await request(selectMessage(repository.id));
+    assertFailed(await request(first.message,first.sender),/destination changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    await request(selectMessage(otherRepository.id));
+    assert.equal((await request(first.message,first.sender)).status,"queued");
+    const [entry]=queuedEntries(local);
+    assert.equal(entry.submission.isSample,false);
+    assert.equal(entry.submission.submittedAt,"2026-12-17T13:42:15.000Z");
+    assert.equal(entry.submission.code,acceptedCode);
+    assert.deepEqual(writeCalls(calls),[]);
+
+    routes["GET /user"]=()=>{throw new Error("Offline.");};
+    assert.equal((await request(manualMessage(otherRepository.id))).status,"queued");
+    assert.equal(queuedEntries(local)[0].state,"retry");
+    assert.equal(alarms.has(alarmName),false);
+    routes["GET /user"]=authRoutes()["GET /user"];
+    await restart();
+    assert.equal((await request("github.queueStatus")).automaticPaused,true);
+    await request(pauseMessage(false,otherRepository.id));
+    await waitFor(()=>alarms.has(alarmName),"Resume did not restore the real submission retry.");
+    await fireAlarm();
+    await waitFor(()=>!queuedEntries(local).length,"The verified submission was not synchronized.");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef].map((path)=>path.replace(repoPath,otherPath)));
+
+    await request(pauseMessage(true,otherRepository.id));
+    const secondUrl=resultUrl.replace("123456","123457");
+    const second=await capture(secondUrl);
+    assert.equal(second.preview.sync,undefined);
+    assert.match(second.preview.syncMessage,/queued for .*Ordinary-Repository/);
+    await capture(secondUrl);
+    assert.deepEqual(queuedEntries(local).map(({submission})=>submission.submissionId),["123457"]);
+    assert.equal((await request(stats)).waiting,2);
+    options.installType="development";
+    await request(selectMessage(repository.id));
+    assert.equal((await request(statisticsMessage())).collecting,false);
+    assert.equal((await request(statisticsMessage())).waiting,0);
+    assert.deepEqual(local.statisticsPending.observations.map(({scope})=>scope),["42/submission","42/submission"]);
+});
+
+test("requires fresh, unambiguous capture data before admitting a staged result",async(context)=>{
+    const calls=mockGitHub(context);
+    const {request,capture,local}=await mockWorker(context);
+    const descriptionUrl="https://leetcode.com/problems/two-sum/description/";
+    for(const options of [{timeText:"2026-02-30 13:42 UTC"},{timeText:"2026-12-17 13:42"},{timeText:"2026-12-17 24:01Z"},
+        {dateTime:"2026-12-17T13:43:00Z"},{extraTime:"2026-12-17 14:42 UTC"},{extraTitle:"2. Another Problem"},{folded:true}]){
+        const {preview}=await capture(resultUrl,options);
+        assert.equal(preview.sync,undefined);
+    }
+    const staged=await capture(resultUrl.replace("123456","123458"),{hiddenDescription:true},43);
+    assert.equal(staged.preview.sync,undefined);
+    assert.match(staged.preview.message,/Open Description/);
+    const ready=await capture(descriptionUrl,{hiddenResult:true},43);
+    assert.deepEqual(ready.preview.sync.source.submissionIds,["123458"]);
+    const conflict=await capture(resultUrl.replace("123456","123458"),{sourceCode:"Conflicting code"},43);
+    assert.match(conflict.preview.message,/different result data/);
+    assertFailed(await request(ready.message,ready.sender),/captured results changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(local.statisticsPending,undefined);
+    assert.deepEqual(calls,[]);
 });
 
 test("can enqueue a different sample during synchronization and processes both in FIFO order",async(context)=>{

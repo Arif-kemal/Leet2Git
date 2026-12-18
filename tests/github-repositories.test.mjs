@@ -292,13 +292,15 @@ test("clears authentication when the repository endpoints report HTTP 401",async
 test("blocks repository actions from unauthorized senders and validates selection IDs",async(context)=>{
     const fetchMock=mockGitHub(context,{});
     const {request,popupSender,local,localAccess}=await mockWorker(context);
+    await new Promise((resolve)=>setImmediate(resolve));
+    const startupAccess=localAccess.length;
     assert.equal(await request("github.repositories",{...popupSender,url:"https://example.com"}),undefined);
     assert.equal(await request("github.refreshRepositories",{...popupSender,frameId:2}),undefined);
     assert.equal(await request(selection(publicRepository.id),{...popupSender,id:"another-extension"}),undefined);
     assert.equal(await request(selection("101")),undefined);
     assert.equal(await request(selection(101,0)),undefined);
     assert.deepEqual(local,{});
-    assert.deepEqual(localAccess,[]);
+    assert.deepEqual(localAccess.slice(startupAccess),[]);
     assert.equal(fetchMock.mock.callCount(),0);
 });
 
