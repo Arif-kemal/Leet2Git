@@ -36,13 +36,126 @@ function page(url,options){
         Object.assign(document,submissionDetail(options));
         mutate([{target}]);
     }
-    function navigate(path){
-        location.pathname=path;
-        navigation.dispatchEvent(new Event("currententrychange"));
+    function reuse(status,code,panelId){
+        const [result]=document.querySelectorAll('[data-e2e-locator="submission-result"]');
+        const panel=result.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]');
+        const [block]=panel.querySelectorAll("pre");
+        Object.defineProperty(result,"innerText",{value:status,configurable:true});
+        panel.getAttribute=(name)=>name==="data-submission-id"?panelId??null:null;
+        if(code!==undefined){
+            block.childNodes=[{nodeType:3,nodeValue:code}];
+            block.contains=(node)=>node===block;
+            mutate([{type:"childList",target:block}]);
+        }
+        mutate([{type:"childList",target:result}]);
     }
-    return {messages,render,update,navigate,document,details:()=>world.leet2gitSubmissionObserver.details(),
+    function navigate(path,notify=true){
+        location.pathname=path;
+        if(notify){
+            navigation.dispatchEvent(new Event("currententrychange"));
+        }
+    }
+    return {messages,render,update,reuse,navigate,document,details:()=>world.leet2gitSubmissionObserver.details(),
         stop:()=>observe("two-sum"),disconnected:()=>disconnected};
 }
+
+const description="https://leetcode.com/problems/two-sum/description/";
+const resultPath=(id)=>`/problems/two-sum/submissions/${id}/`;
+
+function attempts(session){
+    return session.messages.flatMap(({readout})=>readout?.attempt?[readout.attempt]:[]);
+}
+
+test("captures newly mounted accepted and failed results from Description without panel IDs",async()=>{
+    const session=page(description,{hiddenResult:true});
+    await session.render();
+    session.navigate(resultPath(123456));
+    session.update({status:"Judging",hiddenDescription:true});
+    await session.render();
+    assert.deepEqual(attempts(session),[]);
+    session.update({hiddenDescription:true});
+    await session.render();
+    session.update({hiddenDescription:true,draftCode:"another draft"});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.navigate(resultPath(123457));
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.update({hiddenDescription:true,status:"Wrong Answer"});
+    await session.render();
+    assert.deepEqual(attempts(session).map(({submissionId,status,code})=>[submissionId,status,code]),
+        [["123456","Accepted",acceptedCode],["123457","Wrong Answer",failedCode]]);
+    session.stop();
+    session.navigate(resultPath(123458));
+    session.update({});
+    await session.render();
+    assert.equal(attempts(session).length,2);
+});
+
+test("rejects a retained panel, a redrawn copy and a mismatched ID after navigation",async()=>{
+    const session=page(url,{});
+    await session.render();
+    session.navigate(resultPath(123457));
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.attempt,undefined);
+    session.update({});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.attempt,undefined);
+    session.update({panelId:"123456",status:"Wrong Answer"});
+    await session.render();
+    assert.match(session.messages.at(-1).readout.diagnostics.submissionId,/^Invalid/);
+    session.update({ambiguous:true});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.update({timeText:"2026-12-17 13:43 UTC"});
+    await session.render();
+    assert.deepEqual(attempts(session).map(({submissionId})=>submissionId),["123456","123457"]);
+});
+
+test("requires panel evidence after missed or overlapping submission navigations",async()=>{
+    for(const missed of [false,true]){
+        const session=page(description,{hiddenResult:true});
+        await session.render();
+        if(!missed){
+            session.navigate(resultPath(123456));
+        }
+        session.navigate(resultPath(123457),!missed);
+        session.update({});
+        await session.render();
+        assert.deepEqual(attempts(session),[]);
+        session.update({panelId:"123457",status:"Runtime Error"});
+        await session.render();
+        assert.equal(attempts(session)[0].submissionId,"123457");
+    }
+});
+
+test("an updated panel ID cannot relabel the previous submitted code",async()=>{
+    const session=page(url,{});
+    await session.render();
+    const [verdict]=session.document.querySelectorAll('[data-e2e-locator="submission-result"]');
+    const panel=verdict.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]');
+    session.navigate(resultPath(123457));
+    panel.getAttribute=(name)=>name==="data-submission-id"?"123457":null;
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.attempt,undefined);
+    session.update({panelId:"123457",status:"Wrong Answer"});
+    await session.render();
+    assert.deepEqual(attempts(session).map(({code})=>code),[acceptedCode,failedCode]);
+});
+
+test("a result mounted while the tab is hidden is captured only on return",async()=>{
+    const session=page(description,{hiddenResult:true});
+    await session.render();
+    session.document.hidden=true;
+    session.navigate(resultPath(123456));
+    session.update({hiddenDescription:true});
+    await session.render();
+    assert.deepEqual(attempts(session),[]);
+    session.document.hidden=false;
+    session.document.dispatchEvent(new Event("visibilitychange"));
+    await session.render();
+    assert.equal(attempts(session)[0].submissionId,"123456");
+});
 
 test("reads a completed result on activation and waits for the new rendered ID after an SPA navigation",async()=>{
     const session=page(url,{});
@@ -99,4 +212,86 @@ test("remembers visible problem details and waits until a hidden tab becomes vis
     await session.render();
     assert.equal(session.disconnected(),true);
     assert.equal(session.messages.length,2);
+});
+
+test("captures Accepted, Wrong Answer and Accepted in one reused panel with independent updates",async()=>{
+    const session=page(description,{hiddenResult:true});
+    await session.render();
+    session.update({sourceCode:"first"});
+    await session.render();
+    assert.deepEqual(attempts(session),[]);
+    session.navigate(resultPath(1));
+    await session.render();
+    session.navigate(resultPath(2));
+    session.reuse("Wrong Answer");
+    await session.render();
+    assert.match(session.messages.at(-1).readout.diagnostics.code,/previous submitted code/);
+    session.reuse("Wrong Answer","second");
+    await session.render();
+    session.reuse("Accepted","third");
+    await session.render();
+    assert.equal(attempts(session).length,2);
+    session.navigate(resultPath(3));
+    await session.render();
+    assert.deepEqual(attempts(session).map(({submissionId,status,code})=>[submissionId,status,code]),
+        [["1","Accepted","first"],["2","Wrong Answer","second"],["3","Accepted","third"]]);
+});
+
+test("waits for delayed code even if the panel and verdict already have the new ID",async()=>{
+    const session=page(url,{});
+    await session.render();
+    session.navigate(resultPath(123457));
+    session.update({status:"Wrong Answer",panelId:"123457",sourceCode:acceptedCode});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.update({status:"Wrong Answer",panelId:"123457"});
+    await session.render();
+    assert.equal(attempts(session)[1].code,failedCode);
+});
+
+test("counts identical submissions in the same minute after a verified code render",async()=>{
+    const session=page(url,{});
+    await session.render();
+    session.navigate(resultPath(123457));
+    session.reuse("Accepted",undefined,"123457");
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.reuse("Accepted",acceptedCode,"123457");
+    await session.render();
+    session.navigate(resultPath(123458));
+    session.reuse("Judging");
+    await session.render();
+    session.reuse("Accepted",acceptedCode);
+    await session.render();
+    assert.deepEqual(attempts(session).map(({submissionId})=>submissionId),["123456","123457","123458"]);
+});
+
+test("a missed submission and a delayed mismatched result do not block later captures",async()=>{
+    const session=page(url,{});
+    await session.render();
+    session.navigate(resultPath(123457));
+    session.update({folded:true});
+    await session.render();
+    session.navigate(resultPath(123458));
+    session.update({panelId:"123457",status:"Runtime Error"});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.update({status:"Wrong Answer"});
+    await session.render();
+    assert.deepEqual(attempts(session).map(({submissionId})=>submissionId),["123456","123458"]);
+});
+
+test("a delayed copy of an older result cannot claim the latest URL",async()=>{
+    const session=page(url,{});
+    await session.render();
+    session.navigate(resultPath(123457));
+    session.update({status:"Wrong Answer"});
+    await session.render();
+    session.navigate(resultPath(123458));
+    session.update({});
+    await session.render();
+    assert.equal(attempts(session).length,2);
+    session.update({panelId:"123458"});
+    await session.render();
+    assert.equal(attempts(session)[2].submissionId,"123458");
 });

@@ -1,5 +1,5 @@
 //chrome injects this function by itself, so keep its page helpers inside it
-export function readSubmissionPage(path,problemSlug,submissionId,{install=false,observe=false,requirePanelId=false}={}){
+export function readSubmissionPage(path,problemSlug,submissionId,{install=false,observe=false,cycle,checkResult}={}){
     if(install && location.origin==="https://leetcode.com" && location.pathname===path){
         globalThis.leet2gitReadSubmissionPage=readSubmissionPage;
         return true;
@@ -113,6 +113,9 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     }
     diagnostics.submissionId=submissionId?"Detected from URL":"Not checked (a completed result is required)";
     diagnostics.status=detected;
+    if(cycle && panel && /^(judging|pending|running)(\.{3}|…)?$/.test(verdict)){
+        cycle.judging=true;
+    }
     if(!panel || !status){
         if(result && !status){
             diagnostics.status=verdict?"Invalid (verdict is pending or unrecognized)":"Missing (verdict element is blank)";
@@ -128,6 +131,9 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
             ...problemChecks,language:blocked,code:blocked,submittedAt:blocked}};
     }
 
+    if(cycle){
+        cycle.completed=true;
+    }
     const problem=observe?observedProblem:readProblem(diagnostics);
     const ids=new Set([result,panel].map((node)=>node.getAttribute("data-submission-id")).filter((id)=>id!==null));
     if(observe){
@@ -144,7 +150,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     }
     const [panelId]=ids;
     const mismatch=ids.size>1 || (panelId!==undefined && (!/^[1-9]\d*$/.test(panelId) || (submissionId && panelId!==submissionId)));
-    if(mismatch || (!panelId && (requirePanelId || !submissionId))){
+    if(mismatch || (!panelId && !submissionId)){
         diagnostics.submissionId=mismatch?"Invalid (the result panel has a different ID)":"Missing (no verified ID in the visible result panel)";
         const blocked="Not checked (a verified submission ID is required)";
         const message=mismatch?"The result panel does not match this submission URL.":
@@ -159,6 +165,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     const languages=/^(?:C\+\+|C#|C|Java|Python(?:\s?3)?|JavaScript|TypeScript|PHP|Swift|Kotlin|Dart|Go|Ruby|Scala|Rust|Racket|Erlang|Elixir|OCaml|Bash|SQL|MySQL|MS SQL Server|PostgreSQL|Oracle|Pandas|React|Vanilla JS)$/i;
     const sources=[];
     let candidates=0,hasLanguage=false,missingLanguage=false,invalidLanguage=false,foldedCode=false,unsupportedCode=false;
+    let codeBlock;
     const blocks=Array.from(panel.querySelectorAll("pre")).filter((pre)=>
         visible(pre) && !pre.isContentEditable && !pre.closest(excluded));
     for(const pre of blocks){
@@ -188,6 +195,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
             }else if(pre.querySelector("div, table")){
                 unsupportedCode=true;
             }else{
+                codeBlock=pre;
                 sources.push({language,code:codeText(pre)});
             }
             break;
@@ -233,5 +241,11 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
             foldedCode?"Expand the full submitted code.":"Leet2Git could not read the full submitted code. Open the result with its code visible.";
         return {problem,message,diagnostics};
     }
-    return {problem,attempt:{problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})},diagnostics};
+    const attempt={problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})};
+    const message=checkResult?.(attempt,codeBlock,panelId,diagnostics);
+    if(message){
+        diagnostics.submissionId="Missing (result identity is unverified)";
+        return {problem,message,diagnostics};
+    }
+    return {problem,attempt,diagnostics};
 }
