@@ -1,5 +1,24 @@
 import {renderStatistics} from "./statistics-view.js";
 
+const captureSessions=document.getElementById("capture-sessions");
+const captureSessionsStatus=document.getElementById("capture-sessions-status");
+
+async function updateCaptureSessions(request){
+    captureSessions.disabled=true;
+    const result=await chrome.runtime.sendMessage(request).catch(()=>undefined);
+    if(typeof result?.enabled==="boolean"){
+        captureSessions.checked=result.enabled;
+        captureSessionsStatus.textContent=result.enabled?"Press Alt+G on a LeetCode problem to start or stop capture.":"";
+    }else{
+        captureSessions.checked=request.enabled===false;
+        captureSessionsStatus.textContent=result?.message??"Leet2Git could not load the capture setting.";
+    }
+    captureSessions.disabled=false;
+}
+
+captureSessions.addEventListener("change",()=>updateCaptureSessions({type:"capture.setSessionsEnabled",enabled:captureSessions.checked}));
+void updateCaptureSessions("capture.sessionsEnabled");
+
 const githubStatus=document.getElementById("github-status");
 const githubError=document.getElementById("github-error");
 const connectButton=document.getElementById("github-connect");

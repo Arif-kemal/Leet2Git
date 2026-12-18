@@ -33,13 +33,21 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 
 Approval is remembered for the GitHub account and repository shown in the preview. The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
 
+### Experimental capture sessions (Phase 4.4)
+
+Enable **Experimental LeetCode capture sessions** in the extension popup to switch **Alt+G** from manual preview to session control. Press it on a practice problem to start, and press it again to stop. The badge shows whether capture is active and how many distinct attempts are saved. Open the badge for the attempt list, **Capture details**, or **Review GitHub destination**. The first synchronization still requires confirmation in that preview.
+
+The session observes rendered results in that tab and uses verified problem details from earlier views of the same problem. It can start on a result that is already complete. If you start on **Description**, leave the session active while you submit or open an older result. If problem details are still missing, open **Description** once in the same tab. Expand folded submitted code if needed. When an in-page result lacks a reliable ID, open or reload its `/submissions/<id>/` detail page. The session reattaches on same-problem reloads while Chrome's temporary tab access is available. Changing the problem, closing the tab, or turning off the setting ends observation. Switching tabs keeps the session ready when you return.
+
+To test the full session workflow, connect GitHub, select a private test repository, enable local statistics, and pause synchronization. Enable the experiment and start on **Description** with **Alt+G**. Open an existing accepted result, or submit and wait for the visible completed result. Open the badge and confirm the destination. Revisit that ID and reload its page to check that it still counts once. Capture a later failure in the same language, then resume sync. Verify that GitHub still has the accepted code, the metadata shows the later failure, and real statistics show two submissions. Press **Alt+G** to stop and open a different result to check that the count stays fixed. Disable the setting to return to manual capture.
+
 ### Local capture session prototype
 
 We use bundled samples to try a capture session. After reloading the unpacked extension, copy its ID from `chrome://extensions` and open `chrome-extension://<extension-id>/dev/capture-session.html` in a tab. Press **Alt+G** once and select different results for the same problem. Switch back to **Description**, edit the draft, and reopen a result to check that its saved code and count stay the same. Try the two accepted results with identical code and different IDs to see both attempts counted.
 
 We save the active problem and verified snapshots in `chrome.storage.session` by tab. Reload the fixture to check that the session and count return. Pressing **Alt+G** again, changing the problem, or closing the tab clears its session. Worker restarts use the saved state, and sessions have no idle timeout. We cap storage at 32 snapshots per tab and 512 KiB across the fixture. When a limit blocks a write, we keep the snapshots already saved.
 
-Hover over the capture badge or focus it with **Tab** for the attempt count and shortcut. Gray means inactive, green means active, and amber shows a check or storage issue. On LeetCode, **Alt+G** still uses the manual preview and diagnostics.
+Hover over the capture badge or focus it with **Tab** for the attempt count and shortcut. Gray means inactive, green means active, and amber shows a check or storage issue.
 
 ## Planned features
 

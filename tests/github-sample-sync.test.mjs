@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
 import {sampleOptions} from "../dev/submission-samples.js";
+import {observeLeetCodePage} from "../src/capture/observe-submissions.js";
 import {readSubmissionPage} from "../src/capture/submission-page.js";
 import {authBackendUrl} from "../src/github/oauth.js";
 import {acceptedCode,submissionDetail,url as resultUrl} from "./fixtures/submission-detail.mjs";
@@ -95,6 +96,7 @@ async function mockWorker(context){
     const notifications=[];
     const tabs=[];
     const windows=[];
+    const documents=new Map();
     let captureOptions;
     function event(name){
         return {addListener:(callback)=>{events[name]=callback;}};
@@ -122,12 +124,18 @@ async function mockWorker(context){
     globalThis.chrome={
         storage:{session:storageArea(sessionData),local:storageArea(local)},
         management:{getSelf:async()=>options},
-        tabs:{create:async({url})=>{tabs.push(url);},get:async(id)=>({id})},
+        tabs:{create:async({url})=>{tabs.push(url);},get:async(id)=>({id}),onUpdated:event("tabUpdated"),onRemoved:event("tabRemoved")},
         commands:{onCommand:event("command")},
         windows:{create:async({url})=>{windows.push(url);}},
-        scripting:{async executeScript({func,args}){
+        scripting:{async executeScript({target,func,args}){
+            if(func===observeLeetCodePage){
+                return [{result:true}];
+            }
             if(func!==readSubmissionPage){
                 return [];
+            }
+            if(args[3]?.install){
+                return [{result:true,documentId:documents.get(target.tabId)??`document-${target.tabId}`}];
             }
             const location=new URL(args[0],resultUrl);
             const document=submissionDetail(captureOptions);
@@ -183,7 +191,7 @@ async function mockWorker(context){
         const key=new URL(previewUrl).hash.slice(1);
         return {preview:sessionData[key],message:{type:"github.confirmCaptureSync",key},sender:{...popupSender,url:previewUrl}};
     }
-    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs,capture};
+    return {request,restart,popupSender,options,sessionData,local,alarms,clock,fireAlarm,events,notifications,tabs,capture,documents,windows};
 }
 
 function mockGitHub(context,routes={},authorizationCalls){
@@ -1015,6 +1023,79 @@ test("requires fresh, unambiguous capture data before admitting a staged result"
     assertFailed(await request(ready.message,ready.sender),/captured results changed/i);
     assert.deepEqual(queuedEntries(local),[]);
     assert.equal(local.statisticsPending,undefined);
+    assert.deepEqual(calls,[]);
+});
+
+test("opt-in sessions share the verification and confirmation flow across views and reloads",async(context)=>{
+    const calls=mockGitHub(context);
+    const {request,local,sessionData,windows,events,popupSender,documents,restart}=await mockWorker(context);
+    const description="https://leetcode.com/problems/two-sum/description/";
+    const origin="https://leetcode.com";
+    const toggle=(id,url=description)=>events.command("capture-submission",{id,url});
+    const saved=(id)=>sessionData.captureLeetCodeSessions?.[id];
+    const send=(id,url,options,{action="observe",documentId=saved(id)?.activity?.documentId,frameId=0,
+        sessionId=saved(id)?.activity?.id}={})=>{
+        const location=new URL(url);
+        const args=[location.pathname,"two-sum",undefined,{observe:true}];
+        const readout=runInNewContext(`(${readSubmissionPage})(...args)`,{document:submissionDetail(options),location,args});
+        return request({type:"capture.liveSession",action,sessionId,readout},
+            {id:popupSender.id,origin,url,frameId,documentId,tab:{id},documentLifecycle:"active"});
+    };
+    const setting=(enabled)=>request({type:"capture.setSessionsEnabled",enabled});
+    assert.deepEqual(await request("capture.sessionsEnabled"),{enabled:false});
+    assert.equal(await send(42,description,{}),undefined);
+    assert.deepEqual(await setting(true),{enabled:true});
+    await request(pauseMessage(true));
+    await request({type:"github.setSubmissionStatistics",accountId:user.id,repositoryId:repository.id,enabled:true});
+    await toggle(42);
+    await toggle(43);
+    const sessionId=saved(42).activity.id;
+    assert.notEqual(sessionId,saved(43).activity.id);
+    const empty=await send(42,description,{hiddenResult:true});
+    assert.equal(empty.badge.active,true);
+    assert.equal(empty.badge.count,0);
+    assert.equal(await send(42,description,{},{frameId:1}),undefined);
+    const accepted={panelId:"123456",hiddenDescription:true};
+    const first=await send(42,description,accepted);
+    assert.equal(first.badge.count,1);
+    assert.equal(first.badge.review,true);
+    assert.equal(saved(43).problems["two-sum"],undefined);
+    assert.deepEqual(windows,[]);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(local.statisticsPending.observations.length,1);
+
+    await send(42,description,accepted,{action:"details"});
+    const previewUrl=windows.at(-1);
+    const key=new URL(previewUrl).hash.slice(1);
+    assert.equal(sessionData[key].sync.destination.repository.name,repository.name);
+    assert.equal((await request({type:"github.confirmCaptureSync",key},{...popupSender,url:previewUrl})).status,"queued");
+    assert.deepEqual(saved(42).activity.queuedIds,["123456"]);
+    await restart();
+    documents.set(42,"reloaded-document");
+    events.tabUpdated(42,{status:"complete"},{id:42,url:description});
+    await waitFor(()=>saved(42).activity.documentId==="reloaded-document","The session did not reattach after reload.");
+    assert.equal(saved(42).activity.id,sessionId);
+    assert.deepEqual(await send(42,description,accepted,{documentId:"document-42"}),{active:false});
+    assert.equal((await send(42,description,accepted)).badge.count,1);
+    const failed={panelId:"123457",hiddenDescription:true,status:"Wrong Answer",languageLabel:"Python3"};
+    assert.equal((await send(42,description,failed)).badge.count,2);
+    assert.deepEqual(queuedEntries(local).map(({submission})=>[submission.submissionId,submission.status]),
+        [["123456","Accepted"],["123457","Wrong Answer"]]);
+    assert.equal(local.statisticsPending.observations.length,2);
+    assert.equal(windows.length,1);
+
+    await toggle(42);
+    assert.equal(saved(42).activity,undefined);
+    assert.deepEqual(await send(42,description,failed,{sessionId,documentId:"reloaded-document"}),{active:false});
+    assert.ok(saved(43).activity);
+    events.tabUpdated(43,{url:"https://leetcode.com/problems/sqrtx/"},{id:43});
+    await waitFor(()=>!saved(43)?.activity,"Changing the problem did not stop its session.");
+    await toggle(43);
+    events.tabRemoved(43);
+    await waitFor(()=>!saved(43),"Closing the tab did not clear its session.");
+    await toggle(44);
+    assert.deepEqual(await setting(false),{enabled:false});
+    assert.equal(saved(44),undefined);
     assert.deepEqual(calls,[]);
 });
 

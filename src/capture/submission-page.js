@@ -1,5 +1,9 @@
 //chrome injects this function by itself, so keep its page helpers inside it
-export function readSubmissionPage(path,problemSlug,submissionId){
+export function readSubmissionPage(path,problemSlug,submissionId,{install=false,observe=false,requirePanelId=false}={}){
+    if(install && location.origin==="https://leetcode.com" && location.pathname===path){
+        globalThis.leet2gitReadSubmissionPage=readSubmissionPage;
+        return true;
+    }
     if(location.origin!=="https://leetcode.com" || location.pathname!==path){
         return {message:"The page changed. Open the submission and try again."};
     }
@@ -89,20 +93,26 @@ export function readSubmissionPage(path,problemSlug,submissionId){
         }
     }
 
-    if(submissionId===undefined){
-        const diagnostics={problemSlug:"Detected from URL"};
+    const diagnostics={problemSlug:"Detected from URL"};
+    const observedProblem=observe?readProblem(diagnostics):undefined;
+    if(!observe && submissionId===undefined){
         return {problem:readProblem(diagnostics),diagnostics};
     }
 
+    const excluded='.monaco-editor, .cm-editor, .ace_editor, textarea, [role="dialog"], .z-overlay';
     const verdictNodes=Array.from(document.querySelectorAll('[data-e2e-locator="submission-result"]'));
-    const results=verdictNodes.filter(visible);
+    const results=verdictNodes.filter((node)=>visible(node) && (!observe || !node.closest(excluded)));
     const result=results.length===1?results[0]:undefined;
     const panel=result?.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]');
     const statuses=["Accepted","Wrong Answer","Runtime Error","Time Limit Exceeded","Memory Limit Exceeded","Compile Error",
         "Output Limit Exceeded","Presentation Error","Internal Error"];
     const verdict=shownText(result).toLowerCase();
     const status=statuses.find((value)=>value.toLowerCase()===verdict);
-    const diagnostics={problemSlug:"Detected from URL",submissionId:"Detected from URL",status:detected};
+    if(observe && !submissionId && !results.length){
+        return {problem:observedProblem,diagnostics};
+    }
+    diagnostics.submissionId=submissionId?"Detected from URL":"Not checked (a completed result is required)";
+    diagnostics.status=detected;
     if(!panel || !status){
         if(result && !status){
             diagnostics.status=verdict?"Invalid (verdict is pending or unrecognized)":"Missing (verdict element is blank)";
@@ -112,26 +122,45 @@ export function readSubmissionPage(path,problemSlug,submissionId){
             diagnostics.status=verdictNodes.length?"Missing (verdict element is hidden)":"Missing (no matching verdict element)";
         }
         const blocked=panel?"Not checked (a completed verdict is required)":"Not checked (no matching submission panel)";
-        return {message:"Open a completed submission result and try again.",diagnostics:{...diagnostics,
-            problemId:blocked,problemTitle:blocked,difficulty:blocked,language:blocked,code:blocked,submittedAt:blocked}};
+        const problemChecks=observe?{}:{problemId:blocked,problemTitle:blocked,difficulty:blocked};
+        const message=observe?"Waiting for a single completed submission result.":"Open a completed submission result and try again.";
+        return {...(observe?{problem:observedProblem}:{}),message,diagnostics:{...diagnostics,
+            ...problemChecks,language:blocked,code:blocked,submittedAt:blocked}};
     }
 
-    const problem=readProblem(diagnostics);
-    if([result,panel].some((node)=>{
-        const id=node.getAttribute("data-submission-id");
-        return id!==null && id!==submissionId;
-    })){
-        diagnostics.submissionId="Invalid (the result panel has a different ID)";
-        const blocked="Not checked (the submission ID does not match)";
-        return {problem,message:"The result panel does not match this submission URL.",diagnostics:{...diagnostics,
-            language:blocked,code:blocked,submittedAt:blocked}};
+    const problem=observe?observedProblem:readProblem(diagnostics);
+    const ids=new Set([result,panel].map((node)=>node.getAttribute("data-submission-id")).filter((id)=>id!==null));
+    if(observe){
+        const prefix=`/problems/${problemSlug}/submissions/`;
+        for(const link of panel.querySelectorAll("a[href]")){
+            if(visible(link) && !link.closest(`pre, code, [contenteditable], ${excluded}`) &&
+                link.origin===location.origin && link.pathname.startsWith(prefix)){
+                const id=link.pathname.slice(prefix.length).match(/^([1-9]\d*)\/?$/)?.[1];
+                if(id){
+                    ids.add(id);
+                }
+            }
+        }
+    }
+    const [panelId]=ids;
+    const mismatch=ids.size>1 || (panelId!==undefined && (!/^[1-9]\d*$/.test(panelId) || (submissionId && panelId!==submissionId)));
+    if(mismatch || (!panelId && (requirePanelId || !submissionId))){
+        diagnostics.submissionId=mismatch?"Invalid (the result panel has a different ID)":"Missing (no verified ID in the visible result panel)";
+        const blocked="Not checked (a verified submission ID is required)";
+        const message=mismatch?"The result panel does not match this submission URL.":
+            "Open or reload the submission detail page to verify its ID.";
+        return {problem,message,diagnostics:{...diagnostics,language:blocked,code:blocked,submittedAt:blocked}};
+    }
+    submissionId??=panelId;
+    if(observe && panelId){
+        diagnostics.submissionId="Detected in the result panel";
     }
 
     const languages=/^(?:C\+\+|C#|C|Java|Python(?:\s?3)?|JavaScript|TypeScript|PHP|Swift|Kotlin|Dart|Go|Ruby|Scala|Rust|Racket|Erlang|Elixir|OCaml|Bash|SQL|MySQL|MS SQL Server|PostgreSQL|Oracle|Pandas|React|Vanilla JS)$/i;
     const sources=[];
     let candidates=0,hasLanguage=false,missingLanguage=false,invalidLanguage=false,foldedCode=false,unsupportedCode=false;
     const blocks=Array.from(panel.querySelectorAll("pre")).filter((pre)=>
-        visible(pre) && !pre.isContentEditable && !pre.closest('.monaco-editor, .cm-editor, .ace_editor, textarea, [role="dialog"], .z-overlay'));
+        visible(pre) && !pre.isContentEditable && !pre.closest(excluded));
     for(const pre of blocks){
         for(let block=pre;block!==panel;block=block.parentElement){
             const header=block.previousElementSibling;
@@ -195,14 +224,13 @@ export function readSubmissionPage(path,problemSlug,submissionId){
     diagnostics.submittedAt=submittedAt?detected:timestamps.size>1?"Invalid (conflicting submission timestamps)":
         "Missing (a displayed date and time is required)";
     if(!submittedAt){
-        const message=timestamps.size>1?"LeetCode shows more than one submission time. Reopen the result and press Alt+G again.":
-            "Open a result that shows its submission date and time, then press Alt+G again.";
+        const message=timestamps.size>1?"LeetCode shows more than one submission time. Reopen the result.":
+            "Open a result that shows its submission date and time.";
         return {problem,message,diagnostics};
     }
     if(!validCode){
-        const message=candidates>1?"Leet2Git found more than one submitted code block. Open a single result and press Alt+G again.":
-            foldedCode?"Expand the full submitted code, then press Alt+G again.":
-                "Leet2Git could not read the full submitted code. Open the result with its code visible and press Alt+G again.";
+        const message=candidates>1?"Leet2Git found more than one submitted code block. Open a single result.":
+            foldedCode?"Expand the full submitted code.":"Leet2Git could not read the full submitted code. Open the result with its code visible.";
         return {problem,message,diagnostics};
     }
     return {problem,attempt:{problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})},diagnostics};

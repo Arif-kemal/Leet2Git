@@ -38,19 +38,19 @@ function parseTime(value){
 export function readSubmissionTime(displayed,dateTime){
     const time=parseTime(displayed);
     if(!time){
-        throw new TypeError("Look for a valid submission date and time on LeetCode, such as Dec 18, 2026 14:43, then press Alt+G again.");
+        throw new TypeError("Look for a valid submission date and time on LeetCode, such as Dec 18, 2026 14:43.");
     }
     let {instant}=time;
     if(dateTime!==undefined){
         const machine=typeof dateTime==="string" && machineTime.test(dateTime) && parseTime(dateTime);
         if(!machine){
-            throw new TypeError("LeetCode's machine-readable submission time is invalid. Reopen the result and press Alt+G again.");
+            throw new TypeError("LeetCode's machine-readable submission time is invalid. Reopen the result.");
         }
         const sameTime=(first,second)=>Math.floor(first/time.precision)===Math.floor(second/time.precision);
         const agrees=machine.instant===undefined?sameTime(time.wallTime,machine.wallTime):instant===undefined?
             Math.abs(time.wallTime-machine.instant)<day:sameTime(instant,machine.instant);
         if(!agrees){
-            throw new TypeError("LeetCode shows two different times for this submission. Reopen the result and press Alt+G again.");
+            throw new TypeError("LeetCode shows two different times for this submission. Reopen the result.");
         }
         instant=machine.instant??instant;
     }

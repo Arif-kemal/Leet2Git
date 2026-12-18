@@ -302,6 +302,14 @@ test("the injected badge opens local attempts and survives layout changes on the
     assert.equal(host.style.left,"676px");
     assert.equal(label.textContent,"Leet2Git · 2 captured");
 
+    render({active:true,attempts,review:true});
+    assert.equal(label.textContent,"Leet2Git · Active · 2 captured");
+    assert.equal(panel.children[2].hidden,false);
+    assert.equal(panel.children[2].textContent,"Review GitHub destination");
+    render({active:false,attempts});
+    assert.equal(label.textContent,"Leet2Git · Stopped · 2 captured");
+    assert.equal(panel.children[2].hidden,true);
+
     location.pathname="/problems/two-sum/submissions/";
     navigation.dispatchEvent(new Event("currententrychange"));
     location.pathname="/problems/two-sum/description/";

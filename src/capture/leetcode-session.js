@@ -3,7 +3,8 @@ import {createCaptureSession} from "./capture-session.js";
 import {createSessionStorage} from "./session-storage.js";
 import {readSubmissionTime} from "./submission-time.js";
 
-const storage=createSessionStorage("captureLeetCodeSessions",{
+const storageKey="captureLeetCodeSessions";
+const storage=createSessionStorage(storageKey,{
     countAttempts:({problems})=>Object.values(problems).reduce((count,problem)=>count+problem.snapshots.length,0)
 });
 const errors={
@@ -14,6 +15,39 @@ const errors={
 
 export const closeLeetCodeSession=storage.close;
 
+function tabProblems(saved){
+    //carry forward the earlier single-problem format when writing this tab again
+    return saved?.problems??(saved?{[saved.problemSlug]:saved}:{});
+}
+
+export async function captureSessionTabs(){
+    const {[storageKey]:tabs}=await chrome.storage.session.get(storageKey);
+    return Object.keys(tabs??{}).filter((tabId)=>tabs[tabId].activity).map(Number);
+}
+
+export async function changeCaptureActivity(tabId,change=(activity)=>activity){
+    const {session,outcome}=await storage.update(tabId,(saved)=>{
+        const previous=saved?.activity;
+        const activity=change(previous);
+        if(activity===previous){
+            return {session:saved};
+        }
+        const problems=tabProblems(saved);
+        return {session:activity || Object.keys(problems).length?{problems,activity}:undefined};
+    });
+    if(outcome){
+        throw new Error(errors[outcome]);
+    }
+    return session?.activity;
+}
+
+export async function markCapturesQueued({tabId,sessionId,submissionIds}){
+    if(sessionId){
+        await changeCaptureActivity(tabId,(activity)=>activity?.id===sessionId?
+            {...activity,queuedIds:[...new Set([...activity.queuedIds,...submissionIds])]}:activity);
+    }
+}
+
 function problemSession(session,problemSlug){
     if(session?.problems && Object.hasOwn(session.problems,problemSlug)){
         return session.problems[problemSlug];
@@ -23,7 +57,7 @@ function problemSession(session,problemSlug){
 
 function normalizeAttempt({problemSlug,submissionId,language,code,status,submittedAt,dateTime},previous){
     if(typeof code!=="string" || !code.trim() || !code.isWellFormed() || code.includes("\0")){
-        throw new TypeError("Expand the full submitted code on LeetCode, then press Alt+G again.");
+        throw new TypeError("Expand the full submitted code on LeetCode.");
     }
     let time=readSubmissionTime(submittedAt,dateTime);
     if(time.timeZoneInferred && previous?.timestamp && previous.submittedAt===submittedAt){
@@ -120,11 +154,10 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
         if(same && verifiedProblem===(same.verifiedProblem===true) && outcome!=="captured" && !newConflict && !revalidated){
             return {session:saved,outcome};
         }
-        //carry forward the earlier single-problem format when writing this tab again
-        const problems=saved?.problems??(saved?{[saved.problemSlug]:saved}:{});
+        const problems=tabProblems(saved);
         const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,
             ...(newConflict?{conflicts:[...conflicts,submissionId]}:conflicts.length?{conflicts}:{})};
-        return {session:{problems:{...problems,[problemSlug]:current}},
+        return {session:{problems:{...problems,[problemSlug]:current},...(saved?.activity?{activity:saved.activity}:{})},
             outcome:!errors[outcome] && !same?.verifiedProblem && verifiedProblem && same?.snapshots.length?"completed":
                 revalidated?"revalidated":outcome};
     });
@@ -155,7 +188,7 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
         }
     }
     const syncMessage=warnings.join(" ") || undefined;
-    return {result:{message:attention??note,submission,diagnostics:details,count,syncMessage},submissions,
+    return {result:{message:attention??note,submission,diagnostics:details,count,syncMessage},submissions,outcome,
         badge:{count,attempts,pendingDetails,...(attention?{attention}:{note})}};
 }
 
@@ -165,6 +198,6 @@ export async function readVerifiedCaptures({tabId,problemSlug,submissionIds}){
     if(!current?.verifiedProblem){
         return [];
     }
-    return current.snapshots.filter(({submissionId})=>submissionIds.includes(submissionId))
+    return current.snapshots.filter(({submissionId})=>!submissionIds || submissionIds.includes(submissionId))
         .map((snapshot)=>verifySubmission(current,snapshot).submission).filter(Boolean);
 }

@@ -27,7 +27,7 @@ export function mountCaptureIndicator(container,{shortcut="Alt+G",page,state}={}
     badge.append(label,tooltip);
     container.replaceChildren(badge);
 
-    let panel,list,notice,localAttempts,panelMessage;
+    let panel,list,notice,details,localAttempts,panelMessage;
     function showAttempts(){
         notice.textContent=panelMessage;
         notice.hidden=!panelMessage;
@@ -61,7 +61,15 @@ export function mountCaptureIndicator(container,{shortcut="Alt+G",page,state}={}
         panel.setAttribute("aria-label","Captured attempts");
         notice=document.createElement("p");
         list=document.createElement("ul");
-        panel.append(notice,list);
+        details=document.createElement("button");
+        details.type="button";
+        details.hidden=true;
+        details.addEventListener("click",(event)=>{
+            if(event.isTrusted){
+                void globalThis.leet2gitSubmissionObserver?.details();
+            }
+        });
+        panel.append(notice,list,details);
         container.append(panel);
         badge.setAttribute("aria-controls",panel.id);
         setExpanded(false);
@@ -87,18 +95,23 @@ export function mountCaptureIndicator(container,{shortcut="Alt+G",page,state}={}
         }
     }
 
-    function update({active=false,attempts=[],count=attempts.length,pendingDetails=false,attention,note,
-        shortcutAction=page?"capture":active?"stop capture":"start capture"}={}){
-        badge.dataset.state=page?(pendingDetails?"attention":count?"active":"inactive"):
+    function update({active,attempts=[],count=attempts.length,pendingDetails=false,attention,note,review=false,
+        shortcutAction=page && active===undefined?"capture":active?"stop capture":"start capture"}={}){
+        const session=page && active!==undefined;
+        badge.dataset.state=page?(active===false?"inactive":pendingDetails?"attention":(active || count)?"active":"inactive"):
             attention?"attention":active?"active":"inactive";
-        label.textContent=page?(count===null?"Leet2Git · unavailable":`Leet2Git · ${count} captured`):
+        const activity=session?active?"Active · ":"Stopped · ":"";
+        label.textContent=page?(count===null?`Leet2Git · ${activity}unavailable`:`Leet2Git · ${activity}${count} captured`):
             attention?"Capture needs attention":active?"Capture active":"Capture inactive";
         const summary=count===null?"Capture count unavailable":`${count} captured ${count===1?"attempt":"attempts"}`;
         tooltip.textContent=`${summary} · ${shortcut} to ${shortcutAction}${attention || note?` · ${attention??note}`:""}`;
         if(page){
             localAttempts=attempts;
-            panelMessage=pendingDetails?"Problem details pending. Press Alt+G on Description.":
+            panelMessage=session?attention??note??(count===0?"No captured attempts.":""):
+                pendingDetails?"Problem details pending. Press Alt+G on Description.":
                 count===null?attention:count===0?"No captured attempts.":"";
+            details.hidden=!active;
+            details.textContent=review?"Review GitHub destination":"Capture details";
             if(!panel.hidden){
                 showAttempts();
             }

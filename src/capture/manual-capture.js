@@ -7,6 +7,17 @@ const submissionPath=/^https:\/\/leetcode\.com(\/problems\/([a-z0-9]+(?:-[a-z0-9
 const descriptionPath=/^https:\/\/leetcode\.com(\/problems\/([a-z0-9]+(?:-[a-z0-9]+)*)\/description\/?)(?=[?#]|$)/;
 const openResult="Open one of your LeetCode practice submission results, then press Alt+G.";
 
+export async function showCaptureBadge(target,page,state){
+    try{
+        const [indicator]=await chrome.scripting.executeScript({target,func:mountCaptureIndicator,args:[null,{page,state}]});
+        if(indicator?.result===true){
+            await chrome.scripting.insertCSS({target,files:["src/capture/status-indicator.css"]});
+        }
+    }catch{
+        //the document can go away while the capture is being saved
+    }
+}
+
 async function capture(tab,prepareSync){
     const route=tab?.url?.match(submissionPath);
     const description=tab?.url?.match(descriptionPath);
@@ -30,15 +41,7 @@ async function capture(tab,prepareSync){
         const message="Capture storage is unavailable. Try again.";
         return {result:{message,diagnostics:readout.diagnostics},badge:{count:null,attention:message}};
     });
-    try{
-        const [indicator]=await chrome.scripting.executeScript({target,func:mountCaptureIndicator,
-            args:[null,{page:{path,problemSlug},state:badge}]});
-        if(indicator?.result===true){
-            await chrome.scripting.insertCSS({target,files:["src/capture/status-indicator.css"]});
-        }
-    }catch{
-        //keep the preview available if the tab moved or the badge could not mount
-    }
+    await showCaptureBadge(target,{path,problemSlug},badge);
     const [diagnosticFrame]=await inspection??[];
     if(diagnosticFrame?.result?.descriptionDiagnostics){
         result.descriptionDiagnostics=diagnosticFrame.result.descriptionDiagnostics;
@@ -63,7 +66,10 @@ export async function captureSubmission(command,tab,prepareSync){
             return;
         }
     }
-    const result=await capture(tab,prepareSync);
+    await openCapturePreview(await capture(tab,prepareSync));
+}
+
+export async function openCapturePreview(result){
     const key=`capture:${crypto.randomUUID()}`;
     try{
         await chrome.storage.session.set({[key]:result});

@@ -1,6 +1,7 @@
 import {getSampleSubmission,sampleOptions} from "../../dev/submission-samples.js";
 import {closeFixtureSession,handleFixtureSession} from "../capture/fixture-sessions.js";
-import {closeLeetCodeSession,readVerifiedCaptures} from "../capture/leetcode-session.js";
+import {markCapturesQueued,readVerifiedCaptures} from "../capture/leetcode-session.js";
+import {createLiveCapture} from "../capture/live-session.js";
 import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {createGitObjectCache} from "../github/git-object-cache.js";
@@ -37,6 +38,7 @@ let lastError;
 let repositoryCache;
 const objectCache=createGitObjectCache();
 const statistics=createStatisticsRecorder();
+const liveCapture=createLiveCapture(prepareCaptureSync);
 
 function queueChanged(){
     chrome.runtime.sendMessage("github.queueChanged").catch(()=>{});
@@ -612,23 +614,26 @@ async function enqueueCaptures({accountId,repository},submissions){
 
 async function prepareCaptureSync(submissions,source){
     const scope=await readQueueScope();
+    const retry=source.sessionId?"Open capture details to try again.":"Capture again to synchronize.";
     if(!scope.session || !await isCurrentSession(scope.session)){
-        return {syncMessage:"Connect GitHub in the extension popup, then capture again to synchronize."};
+        return {syncMessage:`Connect GitHub in the extension popup. ${retry}`};
     }
     const observation=Promise.all(submissions.map((submission)=>statistics.observe(scope.accountId,submission)));
     let sync;
     let syncMessage;
+    let queued=false;
     if(!scope.repository){
-        syncMessage="Select a GitHub repository in the extension popup, then capture again to synchronize.";
+        syncMessage=`Select a GitHub repository in the extension popup. ${retry}`;
     }else if(await captureSyncApproved(scope)){
         const result=await enqueueCaptures(scope,submissions).catch(queueAdmissionFailure);
         syncMessage=result.message;
+        queued=result.status==="queued";
     }else{
         const {accountId,repository:{id,owner,name}}=scope;
         sync={destination:{accountId,repository:{id,owner,name}},source:{...source,submissionIds:submissions.map(({submissionId})=>submissionId)}};
     }
     const warnings=await observation;
-    return {sync,syncMessage:[syncMessage,...new Set(warnings)].filter(Boolean).join(" ")};
+    return {sync,syncMessage:[syncMessage,...new Set(warnings)].filter(Boolean).join(" "),queued};
 }
 
 const confirmingCaptures=new Set();
@@ -646,14 +651,15 @@ async function confirmCaptureSync(key){
         }
         const scope=await readQueueScope();
         if(!sameQueueDestination(preview.destination,scope) || !await isCurrentSession(scope.session)){
-            return {status:"failed",message:"The GitHub destination changed. Press Alt+G to review the current destination."};
+            return {status:"failed",message:"The GitHub destination changed. Open a new preview to review the current destination."};
         }
         const submissions=await readVerifiedCaptures(preview.source);
         if(submissions.length!==preview.source.submissionIds.length){
-            return {status:"failed",message:"The captured results changed. Press Alt+G to review them again."};
+            return {status:"failed",message:"The captured results changed. Open capture details again to review them."};
         }
         await saveCaptureSyncApproval(scope.accountId,scope.repository);
         const result=await enqueueCaptures(scope,submissions);
+        await markCapturesQueued(preview.source).catch(()=>{});
         await chrome.storage.session.remove(key).catch(()=>{});
         return result;
     }finally{
@@ -857,10 +863,21 @@ function runAction(action,input){
     }):operation.result;
 }
 
-chrome.commands?.onCommand.addListener((command,tab)=>captureSubmission(command,tab,prepareCaptureSync));
+chrome.commands?.onCommand.addListener(async(command,tab)=>{
+    try{
+        if(command!=="capture-submission" || !await liveCapture.toggle(tab)){
+            await captureSubmission(command,tab,prepareCaptureSync);
+        }
+    }catch{
+        console.warn("Leet2Git could not update the capture session.");
+    }
+});
 chrome.tabs?.onRemoved?.addListener((tabId)=>{
     void closeFixtureSession(tabId).catch(()=>{});
-    void closeLeetCodeSession(tabId).catch(()=>{});
+    void liveCapture.close(tabId).catch(()=>{});
+});
+chrome.tabs?.onUpdated?.addListener((tabId,change,tab)=>{
+    void liveCapture.tabUpdated(tabId,change,tab)?.catch(()=>{});
 });
 
 chrome.alarms?.onAlarm.addListener(({name})=>{
@@ -886,7 +903,7 @@ chrome.runtime.onInstalled?.addListener(startLocalWork);
 startLocalWork();
 
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
-    if(handleFixtureSession(message,sender,sendResponse)){
+    if(handleFixtureSession(message,sender,sendResponse) || liveCapture.handleMessage(message,sender,sendResponse)){
         return true;
     }
     if(sender.id!==chrome.runtime.id ||
@@ -907,6 +924,11 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
         return;
     }
     const action=typeof message==="string"?message:message?.type;
+    if(message==="capture.sessionsEnabled" || (action==="capture.setSessionsEnabled" && typeof message.enabled==="boolean")){
+        const setting=message==="capture.sessionsEnabled"?liveCapture.enabled():liveCapture.setEnabled(message.enabled);
+        setting.then((enabled)=>sendResponse({enabled}),()=>sendResponse({message:"Leet2Git could not update the capture setting."}));
+        return true;
+    }
     if(action==="github.testSilentAuthorization"){
         const {expectedAccountId}=message;
         if(!Number.isSafeInteger(expectedAccountId) || expectedAccountId<=0){
