@@ -106,7 +106,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     const panel=result?.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]');
     const statuses=["Accepted","Wrong Answer","Runtime Error","Time Limit Exceeded","Memory Limit Exceeded","Compile Error",
         "Output Limit Exceeded","Presentation Error","Internal Error"];
-    const verdict=shownText(result).toLowerCase();
+    const verdict=shownText(result).toLowerCase().replace(/\s+/g," ").replace(/ \d+\s*\/\s*\d+ test\s?cases? passed$/,"");
     const status=statuses.find((value)=>value.toLowerCase()===verdict);
     if(observe && !submissionId && !results.length){
         return {problem:observedProblem,diagnostics};
@@ -131,9 +131,6 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
             ...problemChecks,language:blocked,code:blocked,submittedAt:blocked}};
     }
 
-    if(cycle){
-        cycle.completed=true;
-    }
     const problem=observe?observedProblem:readProblem(diagnostics);
     const ids=new Set([result,panel].map((node)=>node.getAttribute("data-submission-id")).filter((id)=>id!==null));
     if(observe){
@@ -151,6 +148,9 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     const [panelId]=ids;
     const mismatch=ids.size>1 || (panelId!==undefined && (!/^[1-9]\d*$/.test(panelId) || (submissionId && panelId!==submissionId)));
     if(mismatch || (!panelId && !submissionId)){
+        if(cycle && ids.size===1 && panelId===cycle.previousId){
+            cycle.delayed={node:result,status};
+        }
         diagnostics.submissionId=mismatch?"Invalid (the result panel has a different ID)":"Missing (no verified ID in the visible result panel)";
         const blocked="Not checked (a verified submission ID is required)";
         const message=mismatch?"The result panel does not match this submission URL.":
@@ -242,7 +242,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
         return {problem,message,diagnostics};
     }
     const attempt={problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})};
-    const message=checkResult?.(attempt,codeBlock,panelId,diagnostics);
+    const message=checkResult?.(attempt,codeBlock,panelId,diagnostics,result);
     if(message){
         diagnostics.submissionId="Missing (result identity is unverified)";
         return {problem,message,diagnostics};

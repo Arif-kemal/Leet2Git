@@ -3,6 +3,10 @@ const submissionFields=[
     ["Problem ID","problemId"],["Problem title","problemTitle"],["Slug","problemSlug"],["Difficulty","difficulty"],
     ["Language","language"],["Submitted code","code"],["Status","status"],["Submission ID","submissionId"],["Submitted at","submittedAt"]
 ];
+const sessionFields=[
+    ["Submit observed","submitObserved"],["Judging observed","judgingObserved"],["Panel ID","panelIdentity"],
+    ["Code refreshed","codeUpdated"],["Verdict refreshed","verdictUpdated"]
+];
 const descriptionFields=[
     ["Submission result panels","resultPanels"],["Hidden result panels","hiddenPanels"],
     ["Code block candidates outside the editor","codeBlocks"],["Submission ID availability","idAvailability"],
@@ -69,6 +73,8 @@ async function showPreview(){
             renderDetails(checks,submissionFields.filter(([,key])=>Object.hasOwn(result.diagnostics,key))
                 .map(([label,key])=>[label,result.diagnostics[key]]));
         }
+        renderDetails(checks,sessionFields.filter(([,key])=>result.diagnostics?.[key])
+            .map(([label,key])=>[label,result.diagnostics[key]]));
         diagnostics.open=!!result.message && !result.submission;
         diagnostics.hidden=false;
     }

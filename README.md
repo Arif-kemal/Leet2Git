@@ -41,6 +41,10 @@ Start on **Description** and leave the session active while you submit. Leet2Git
 
 LeetCode can change the URL while the previous result is still visible. The session checks the verdict and submitted code separately, even when LeetCode reuses the same panel. If a result is ambiguous, open **Capture details** to see what is missing. You can reload the submission detail page if the ID is unavailable. The session reattaches on same-problem reloads while Chrome's temporary tab access is available. Switching tabs keeps the session ready when you return. Changing the problem, closing the tab, or turning off the setting ends observation.
 
+Two submissions can have the same code and displayed minute. We track each verified ID separately. After a new Submit, we check for a refreshed verdict and submitted code and read the candidate again on the next frame. **Capture details** shows which signals we saw. An ambiguous result stays out of the queue.
+
+If **Automatically restore GitHub session** is enabled, starting capture with **Alt+G** can try to reconnect silently. Connect GitHub and select your repository before submitting. Captures without an original destination stay local even after you reconnect.
+
 To test the full session workflow, connect GitHub, select a private test repository, enable local statistics, and pause synchronization. Enable the experiment and start on **Description** with **Alt+G**. Open an existing accepted result, or submit and wait for the visible completed result. Open the badge and confirm the destination. Revisit that ID and reload its page to check that it still counts once. Capture a later failure in the same language, then resume sync. Verify that GitHub still has the accepted code, the metadata shows the later failure, and real statistics show two submissions. Press **Alt+G** to stop and open a different result to check that the count stays fixed. Disable the setting to return to manual capture.
 
 ### Local capture session prototype

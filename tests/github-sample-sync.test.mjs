@@ -1949,3 +1949,73 @@ test("verifies publication after local completion fails and does not create a du
     assert.ok(calls.slice(recoveryIndex).includes(getRef));
     assert.deepEqual(writeCalls(calls.slice(recoveryIndex)),[]);
 });
+
+test("starting a live capture can silently restore the opted-in account before the first result",async(context)=>{
+    const worker=await mockWorker(context);
+    const {local,sessionData,request}=worker;
+    const {description,toggle,setting,send,saved}=liveSession(worker);
+    mockSilentAuthorization();
+    const auth=[];
+    mockGitHub(context,authRoutes(),auth);
+    await request(pauseMessage(true));
+    local[restorationKey]={accountId:user.id,enabled:true};
+    delete sessionData.githubSession;
+    await setting(true);
+    await toggle(42);
+    const response=await send(42,description,{panelId:"123456"});
+    assert.equal(response.badge.review,true);
+    assert.equal(saved(42).problems["two-sum"].syncById["123456"].repository.id,repository.id);
+    await toggle(42);
+    assert.deepEqual(auth,["/github/start","/github/exchange"]);
+    assert.deepEqual(queuedEntries(local),[]);
+});
+
+test("a disconnected capture without opt-in stays local and never starts OAuth",async(context)=>{
+    const worker=await mockWorker(context);
+    const {description,toggle,setting,send}=liveSession(worker);
+    const auth=[];
+    mockGitHub(context,authRoutes(),auth);
+    delete worker.sessionData.githubSession;
+    await setting(true);
+    await toggle(42);
+    const response=await send(42,description,{panelId:"123456"});
+    assert.equal(response.badge.count,1);
+    assert.match(response.badge.note,/Connect GitHub/);
+    assert.deepEqual(auth,[]);
+    assert.deepEqual(queuedEntries(worker.local),[]);
+});
+
+test("failed restoration keeps captures local and does not retry on later results",async(context)=>{
+    const worker=await mockWorker(context);
+    const {description,toggle,setting,send}=liveSession(worker);
+    const auth=[];
+    mockSilentAuthorization();
+    mockGitHub(context,{"GET /user":()=>Response.json({id:99,login:"other"})},auth);
+    worker.local[restorationKey]={accountId:user.id,enabled:true};
+    delete worker.sessionData.githubSession;
+    await setting(true);
+    await toggle(42);
+    const ready=await send(42,description,{hiddenResult:true});
+    assert.match(ready.badge.note,/Local capture/);
+    await send(42,description,{panelId:"123456"});
+    await toggle(42);
+    await toggle(42);
+    const next=await send(42,description,{panelId:"123457"});
+    assert.equal(next.badge.count,2);
+    assert.equal(worker.sessionData.githubSession,undefined);
+    assert.deepEqual(auth,["/github/start","/github/exchange"]);
+    assert.deepEqual(queuedEntries(worker.local),[]);
+});
+
+test("manual capture can restore the opted-in GitHub account after extension reload",async(context)=>{
+    const worker=await mockWorker(context);
+    const auth=[];
+    mockSilentAuthorization();
+    mockGitHub(context,authRoutes(),auth);
+    worker.local[restorationKey]={accountId:user.id,enabled:true};
+    delete worker.sessionData.githubSession;
+    const {preview}=await worker.capture();
+    assert.equal(preview.sync.destination.accountId,user.id);
+    assert.deepEqual(auth,["/github/start","/github/exchange"]);
+    assert.deepEqual(queuedEntries(worker.local),[]);
+});

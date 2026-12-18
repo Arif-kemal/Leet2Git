@@ -39,7 +39,7 @@ let lastError;
 let repositoryCache;
 const objectCache=createGitObjectCache();
 const statistics=createStatisticsRecorder();
-const liveCapture=createLiveCapture(saveCapture);
+const liveCapture=createLiveCapture(saveCapture,prepareCapture);
 
 function queueChanged(){
     chrome.runtime.sendMessage("github.queueChanged").catch(()=>{});
@@ -623,6 +623,22 @@ async function enqueueCaptures(scope,submissions,source){
         paused?" Automatic synchronization is paused.":""}`};
 }
 
+async function prepareCapture(){
+    //only an explicit capture gesture can start the existing opt-in restoration flow
+    try{
+        if(!(await readQueueScope()).session && (await getRestorationSetting())?.enabled){
+            await runAction("github.status");
+        }
+    }catch{
+        //local capture still works when the auth backend is unavailable
+    }
+}
+
+async function saveManualCapture(...args){
+    await prepareCapture();
+    return saveCapture(...args);
+}
+
 async function saveCapture(tabId,problemSlug,submissionId,readout,details=false){
     const scope=readout.attempt || readout.problem || details?await readQueueScope().catch(()=>({})):{};
     const {accountId,repository}=scope;
@@ -633,6 +649,8 @@ async function saveCapture(tabId,problemSlug,submissionId,readout,details=false)
             .catch(()=>({syncMessage:"Synchronization is unavailable. Try again."}));
         result.sync=sync;
         result.syncMessage=[result.syncMessage,syncMessage].filter(Boolean).join(" ");
+    }else if(readout.problem && !readout.message && !readout.attempt && !scope.session && !badge.count){
+        result.syncMessage="Local capture is ready. Connect GitHub before submitting to sync future attempts.";
     }
     return {result,badge};
 }
@@ -895,7 +913,7 @@ function runAction(action,input){
 chrome.commands?.onCommand.addListener(async(command,tab)=>{
     try{
         if(command!=="capture-submission" || !await liveCapture.toggle(tab)){
-            await captureSubmission(command,tab,saveCapture);
+            await captureSubmission(command,tab,saveManualCapture);
         }
     }catch{
         console.warn("Leet2Git could not update the capture session.");

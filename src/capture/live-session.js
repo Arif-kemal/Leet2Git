@@ -16,7 +16,7 @@ function pageFor(url){
     }
 }
 
-export function createLiveCapture(saveReadout){
+export function createLiveCapture(saveReadout,prepareCapture){
     const tabWork=new Map();
 
     function inTab(tabId,work){
@@ -87,6 +87,8 @@ export function createLiveCapture(saveReadout){
                 const started={id:crypto.randomUUID(),problemSlug:page.problemSlug};
                 await changeCaptureActivity(tab.id,()=>started);
                 await attach(tab.id,page,started);
+                //attach first so a silent sign-in cannot hide a fast submit
+                await prepareCapture?.();
             }
             return true;
         });
@@ -134,7 +136,8 @@ export function createLiveCapture(saveReadout){
         }
         const note=result.sync?"Review the GitHub destination before the first synchronization.":
             result.syncMessage || (submissionId || readout.message || badge.pendingDetails?result.message:"Waiting for a completed result.");
-        return {active:true,badge:{...badge,active:true,review:!!result.sync,attention:undefined,note}};
+        const recorded=!!readout.attempt && !!badge.attempts?.some(item=>item.submissionId===submissionId);
+        return {active:true,recorded,badge:{...badge,active:true,review:!!result.sync,attention:undefined,note}};
     }
 
     function handleMessage(message,sender,sendResponse){

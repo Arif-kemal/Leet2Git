@@ -20,7 +20,7 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
     const {signal}=controller;
     const ignored='#leet2git-page-capture, .monaco-editor, .cm-editor, .ace_editor, textarea, [contenteditable]';
     const captured=new Map();
-    let frame,signature,busy=false,dirty=false,lastAttempt,lastBlock;
+    let frame,signature,busy=false,dirty=false,lastAttempt,lastBlock,lastVerdict;
     let cycle={path:initialPath,uncertain:attachedPath!==undefined && attachedPath!==initialPath};
     let badge={active:true,count:0};
 
@@ -52,47 +52,54 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
         //overlapping navigations can deliver the earlier result under the later URL
         const previousId=routeId(cycle.path);
         const unfinished=previousId && !captured.has(previousId);
-        const uncertain=!observed || !!unfinished && !cycle.submitted && !cycle.completed;
-        cycle={path,uncertain,judging:!unfinished && cycle.judging,codeChanged:!unfinished && cycle.codeChanged};
+        const submitted=!!cycle.submitClick && !!routeId(path);
+        const uncertain=!observed || (!!unfinished && !submitted);
+        const carry=submitted || (!unfinished && !cycle.uncertain && !cycle.submitted);
+        cycle={path,uncertain,submitted,previousId,judging:carry && cycle.judging,
+            codeChanged:carry && cycle.codeChanged,verdictChanged:carry && cycle.verdictChanged};
     }
 
-    function checkResult(attempt,block,panelId,diagnostics){
+    function matches(first,second){
+        return first.code===second.code && first.status===second.status && first.language===second.language &&
+            first.submittedAt===second.submittedAt && first.dateTime===second.dateTime;
+    }
+
+    function checkResult(attempt,block,panelId,diagnostics,verdict){
         const {submissionId,code,status,language,submittedAt}=attempt;
         const known=captured.get(submissionId);
-        const matches=(saved)=>saved.code===code && saved.status===status && saved.language===language &&
-            saved.submittedAt===submittedAt && saved.dateTime===attempt.dateTime;
+        const codeUpdated=block!==lastBlock || cycle.codeChanged;
+        const verdictUpdated=verdict!==lastVerdict || cycle.verdictChanged;
+        diagnostics.panelIdentity=panelId?"Matched":"Unavailable";
+        diagnostics.codeUpdated=codeUpdated?"Yes":"No";
+        diagnostics.verdictUpdated=verdictUpdated?"Yes":"No";
         if(known){
             //the next result may render before its URL arrives
-            if(!matches(known)){
+            if(!matches(known,attempt)){
                 return "Waiting for the submission ID to match the new result.";
             }
-            lastAttempt=known;
-            lastBlock=block;
             return;
         }
-        if(cycle.uncertain && !panelId && !cycle.judging){
+        const replacedPrevious=cycle.delayed && cycle.delayed.node!==verdict && cycle.delayed.status!==status;
+        if(cycle.uncertain && !panelId && !cycle.judging && !replacedPrevious){
             return "Waiting for a matching panel ID after overlapping navigation.";
         }
         if(lastAttempt){
             const sameCode=code===lastAttempt.code;
             const sameVerdict=status===lastAttempt.status && language===lastAttempt.language;
             const sameTime=submittedAt===lastAttempt.submittedAt && attempt.dateTime===lastAttempt.dateTime;
-            //the verdict and submitted code can update in separate renders
-            if(sameCode && (!sameVerdict || (block===lastBlock && !cycle.codeChanged))){
+            if(sameCode && (!sameVerdict || !codeUpdated)){
                 diagnostics.code="Incomplete (previous submitted code is still visible)";
                 return "Waiting for the submitted code to refresh.";
             }
-            if(!panelId && !cycle.judging && ((sameVerdict && sameTime) || [...captured.values()].some(matches))){
+            if(sameVerdict && !verdictUpdated && !sameCode){
+                return "Waiting for the verdict to refresh.";
+            }
+            //a click or a new URL alone cannot establish that both parts were redrawn
+            const fresh=codeUpdated && verdictUpdated && (cycle.submitted || (cycle.judging && sameCode));
+            if(!panelId && !fresh && ((sameVerdict && sameTime) || [...captured.values()].some(saved=>matches(saved,attempt)))){
                 return "Waiting for a distinct result or a matching panel ID.";
             }
         }
-        if(captured.size===32){
-            captured.delete(captured.keys().next().value);
-        }
-        captured.set(submissionId,attempt);
-        lastAttempt=attempt;
-        lastBlock=block;
-        cycle={path:location.pathname};
     }
 
     async function scan(action){
@@ -109,16 +116,65 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
             return;
         }
         changePath(path,false);
-        const readout=supported?read(path,problemSlug,submissionId,{observe:true,cycle,checkResult}):
+        let codeNode,verdictNode;
+        function inspect(attempt,block,panelId,diagnostics,verdict){
+            codeNode=block;
+            verdictNode=verdict;
+            return checkResult(attempt,block,panelId,diagnostics,verdict);
+        }
+        const readout=supported?read(path,problemSlug,submissionId,{observe:true,cycle,checkResult:inspect}):
             {message:"Open Description or a completed submission to inspect capture details.",diagnostics:{}};
-        const current=JSON.stringify([path,readout]);
+        const attempt=readout.attempt;
+        if(supported){
+            readout.diagnostics.submitObserved=cycle.submitted || cycle.submitClick?"Yes":"No";
+            readout.diagnostics.judgingObserved=cycle.judging?"Yes":"No";
+            if(readout.attempt && cycle.signals && !cycle.judging && readout.attempt.submissionId===lastAttempt?.submissionId){
+                Object.assign(readout.diagnostics,cycle.signals);
+            }
+        }
+        const fresh=attempt && !captured.has(attempt.submissionId);
+        //a partial render must not become a permanent entry before the next paint
+        if(fresh && (action!=="observe" || !cycle.candidate || cycle.candidate.submissionId!==attempt.submissionId ||
+            !matches(cycle.candidate,attempt))){
+            cycle.candidate=attempt;
+            schedule();
+            if(action==="observe"){
+                return;
+            }
+            delete readout.attempt;
+            readout.message="Checking the submitted code and verdict.";
+        }else if(!attempt){
+            cycle.candidate=undefined;
+        }
+        const current=JSON.stringify([path,readout.attempt?[readout.attempt,readout.problem]:readout]);
         if(action==="observe" && signature===current){
+            if(attempt && !fresh && !cycle.submitClick){
+                lastBlock=codeNode;
+                lastVerdict=verdictNode;
+            }
             return;
         }
         signature=current;
+        const observed=cycle;
         const response=await chrome.runtime.sendMessage({type:"capture.liveSession",action,sessionId,readout}).catch(()=>undefined);
-        if(signal.aborted || location.pathname!==path){
+        if(signal.aborted || location.pathname!==path || cycle!==observed){
             return;
+        }
+        if(readout.attempt && response?.active && response.recorded===true){
+            if(fresh){
+                if(captured.size===32){
+                    captured.delete(captured.keys().next().value);
+                }
+                captured.set(attempt.submissionId,attempt);
+                const {panelIdentity,submitObserved,judgingObserved,codeUpdated,verdictUpdated}=readout.diagnostics;
+                cycle={path,signals:{panelIdentity,submitObserved,judgingObserved,codeUpdated,verdictUpdated}};
+            }
+            lastAttempt=attempt;
+            lastBlock=codeNode;
+            lastVerdict=verdictNode;
+        }
+        if(response?.recorded===false && readout.attempt){
+            signature=undefined;
         }
         if(response?.active===false){
             stop(true);
@@ -153,10 +209,32 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
     }
 
     const observer=new MutationObserver((records)=>{
-        if(lastBlock && records.some(({type,target})=>type!=="attributes" && lastBlock.contains?.(target))){
-            cycle.codeChanged=true;
+        //a brief judging state may disappear before the scheduled frame
+        let changed=false;
+        for(const {type,target,removedNodes} of records){
+            const element=target.nodeType===1?target:target.parentElement;
+            if(element?.closest(ignored)){
+                continue;
+            }
+            changed=true;
+            if(type==="attributes"){
+                continue;
+            }
+            if(lastBlock?.contains?.(target)){
+                cycle.codeChanged=true;
+            }
+            const verdict=element===lastVerdict?element:element?.closest?.('[data-e2e-locator="submission-result"]');
+            if(!verdict || !verdict.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})){
+                continue;
+            }
+            cycle.verdictChanged=true;
+            const pending=/^(judging|pending|running)(\.{3}|…)?$/i;
+            if(pending.test(verdict.innerText.trim()) || Array.from(removedNodes??[]).some(node=>
+                node.nodeType===3 && pending.test(node.nodeValue.trim()))){
+                cycle.judging=true;
+            }
         }
-        if(records.some(({target})=>!(target.nodeType===1?target:target.parentElement)?.closest(ignored))){
+        if(changed){
             schedule();
         }
     });
@@ -172,7 +250,7 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
     },{signal});
     document.addEventListener("click",(event)=>{
         if(event.isTrusted && event.target.closest?.('[data-e2e-locator="console-submit-button"], [data-cy="submit-code-btn"]')){
-            cycle={path:location.pathname,submitted:true};
+            cycle={path:location.pathname,submitClick:true};
         }
     },{signal,capture:true});
     document.addEventListener("visibilitychange",schedule,{signal});
