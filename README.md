@@ -98,7 +98,7 @@ JavaScript, HTML, CSS, Chrome Extension Manifest V3, and the GitHub REST API.
 
 ## Contributing
 
-Feedback and contributions are welcome. Open an issue to discuss ideas or report a problem, or submit a pull request with a proposed change.
+Want to help? Our [contribution guide](CONTRIBUTING.md) shows how to try a capture without signing in, report a bug, and send your first pull request.
 
 ## Disclaimer
 
