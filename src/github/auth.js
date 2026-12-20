@@ -29,10 +29,13 @@ export function readAuthorizationCode(callbackUrl,{redirectUri,state,expiresAt})
     return codes[0];
 }
 
-async function postToBackend(path,data){
+const workerUrl="https://leet2git-auth.thequ07.workers.dev";
+
+async function postToBackend(backend,path,data){
+    const local=backend===authBackendUrl;
     let response;
     try{
-        response=await fetch(`${authBackendUrl}${path}`,{
+        response=await fetch(`${backend}${path}`,{
             method:"POST",
             headers:{"Content-Type":"application/json"},
             body:JSON.stringify(data),
@@ -42,12 +45,14 @@ async function postToBackend(path,data){
             signal:AbortSignal.timeout(12000)
         });
     }catch{
-        throw new GitHubAuthError("The local authentication backend did not respond. Start it and try again.");
+        throw new GitHubAuthError(local?"The local authentication backend did not respond. Start it and try again.":
+            "The sign-in service did not respond. Try again.");
     }
     if(!response.ok){
         await response.body?.cancel().catch(()=>{});
         if(response.status===403 || (path==="/github/start" && response.status===400)){
-            throw new GitHubAuthError("Check the extension origin and callback URL in the local backend settings, then try again.");
+            throw new GitHubAuthError(local?"Check the extension origin and callback URL in the local backend settings, then try again.":
+                "Check the registered extension ID and GitHub callback URL.");
         }
         if(response.status===409){
             throw new GitHubAuthError("The GitHub sign-in attempt is no longer active. Try connecting again.");
@@ -55,12 +60,17 @@ async function postToBackend(path,data){
         if(response.status===422){
             throw new GitHubAuthError("GitHub rejected the authorization code. Try connecting again.");
         }
-        throw new GitHubAuthError("GitHub sign-in could not finish. Check the local backend settings and try again.");
+        if(response.status===429){
+            throw new GitHubAuthError("Too many sign-in requests. Try again in a minute.");
+        }
+        throw new GitHubAuthError(local?"GitHub sign-in could not finish. Check the local backend settings and try again.":
+            "GitHub sign-in is unavailable. Try again later.");
     }
     try{
         return await response.json();
     }catch{
-        throw new GitHubAuthError("The local authentication backend returned an invalid response. Try again.");
+        throw new GitHubAuthError(local?"The local authentication backend returned an invalid response. Try again.":
+            "The sign-in service returned an invalid response. Try again.");
     }
 }
 
@@ -89,10 +99,17 @@ export async function authorizeGitHub({interactive=true,signal}={}){
     const codeChallenge=await createPkceChallenge(codeVerifier);
     signal?.throwIfAborted();
     const expiresAt=Date.now()+authorizationLifetime;
-    const start=await postToBackend("/github/start",{redirectUri,state,codeChallenge});
+    //choose once so a failed exchange never sends the code to another backend
+    const hosted=chrome.runtime?.getManifest?.().host_permissions?.includes(`${workerUrl}/*`);
+    const backend=hosted?workerUrl:authBackendUrl;
+    const start=await postToBackend(backend,"/github/start",{redirectUri,state,codeChallenge});
     signal?.throwIfAborted();
+    if(hosted && (typeof start?.envelope!=="string" || !/^[1-9]\d{12}\.[0-9a-f]{64}$/.test(start.envelope))){
+        throw new GitHubAuthError("The sign-in service returned an invalid attempt. Try again.");
+    }
     if(!isClientId(start?.clientId)){
-        throw new GitHubAuthError("The local authentication backend returned an invalid GitHub Client ID.");
+        throw new GitHubAuthError(hosted?"The sign-in service returned an invalid GitHub Client ID.":
+            "The local authentication backend returned an invalid GitHub Client ID.");
     }
 
     const url=new URL("https://github.com/login/oauth/authorize");
@@ -116,7 +133,11 @@ export async function authorizeGitHub({interactive=true,signal}={}){
         throw new GitHubAuthError(silentFailure);
     }
     const code=readAuthorizationCode(callbackUrl,{redirectUri,state,expiresAt});
-    const exchange=await postToBackend("/github/exchange",{redirectUri,state,code,codeVerifier});
+    const attempt={redirectUri,state,code,codeVerifier};
+    if(hosted){
+        attempt.envelope=start.envelope;
+    }
+    const exchange=await postToBackend(backend,"/github/exchange",attempt);
     signal?.throwIfAborted();
     if(!isGitHubUserToken(exchange?.accessToken) || !Number.isSafeInteger(exchange.expiresAt) || exchange.expiresAt<=Date.now()){
         throw new GitHubAuthError("GitHub did not return a valid expiring token. Try connecting again.");

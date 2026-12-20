@@ -161,3 +161,8 @@ vite.config.ts.timestamp-*
 
 # KDE folder settings
 .directory
+
+# local Cloudflare credentials and generated files
+.dev.vars
+.dev.vars.*
+.wrangler/

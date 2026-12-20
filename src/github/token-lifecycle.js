@@ -1,3 +1,4 @@
+import {readLimitedText} from "./limited-body.js";
 import {retryTiming} from "./api.js";
 import {isAuthorizationCode,isClientId,isGitHubUserToken,isOAuthValue} from "./oauth.js";
 
@@ -123,7 +124,7 @@ function tokenHttpFailure(response){
     }
 }
 
-async function requestToken(body,{startedAt,now,rotating=false,signal}){
+async function requestToken(body,{startedAt,now,rotating=false,signal,manualRedirect=false}){
     if(signal!==undefined && !(signal instanceof AbortSignal)){
         throw new GitHubTokenError("invalidRequest");
     }
@@ -136,7 +137,7 @@ async function requestToken(body,{startedAt,now,rotating=false,signal}){
     let response;
     try{
         response=await fetch(tokenEndpoint,{method:"POST",headers:{Accept:"application/json"},body,
-            credentials:"omit",cache:"no-store",redirect:rotating?"manual":"error",signal:requestSignal});
+            credentials:"omit",cache:"no-store",redirect:rotating || manualRedirect?"manual":"error",signal:requestSignal});
     }catch{
         throw afterDispatch(transportFailure(),{rotating});
     }
@@ -154,7 +155,7 @@ async function requestToken(body,{startedAt,now,rotating=false,signal}){
     if(contentType==="application/json"){
         let text;
         try{
-            text=await response.text();
+            text=await readLimitedText(response,32768);
         }catch{
             throw fail(transportFailure());
         }
@@ -183,12 +184,12 @@ async function requestToken(body,{startedAt,now,rotating=false,signal}){
     return validateGitHubTokenResponse(data,startedAt,now(),{rotating});
 }
 
-export function exchangeGitHubAuthorizationCode(config,{code,codeVerifier},{now=Date.now}={}){
+export function exchangeGitHubAuthorizationCode(config,{code,codeVerifier},{now=Date.now,manualRedirect=false}={}){
     const app=requireAppCredentials(config);
     if(!isAuthorizationCode(code) || !isOAuthValue(codeVerifier) || typeof config.redirectUri!=="string" || !config.redirectUri){
         throw new GitHubTokenError("invalidRequest");
     }
-    return requestToken(new URLSearchParams({...app,redirect_uri:config.redirectUri,code,code_verifier:codeVerifier}),{startedAt:now(),now});
+    return requestToken(new URLSearchParams({...app,redirect_uri:config.redirectUri,code,code_verifier:codeVerifier}),{startedAt:now(),now,manualRedirect});
 }
 
 export async function refreshGitHubCredentials(config,credentials,{now=Date.now,signal}={}){

@@ -192,3 +192,28 @@ node --test --test-isolation=none tests/*.test.mjs
 The `http://127.0.0.1/*` manifest permission is for local development. The backend checks its exact host and port, the configured Chrome origin, the callback URI, and a five-minute, single-use state and PKCE challenge before exchanging a code. Keep the development server and environment file out of the distributable extension.
 
 A production release needs a production token exchange design, secure refresh-token rotation and restart recovery, and server-side revocation. Replace the development loopback permission for that release.
+
+## Test the Cloudflare Worker separately
+
+The checked-in manifest still uses the local server. The Worker only handles login. Code, notes and repository requests go directly from the extension to GitHub.
+
+Run the mocked tests and check the bundle from the project root. The dry run does not publish the Worker.
+
+```bash
+node --test tests/auth-worker.test.mjs
+npx wrangler@4 deploy --dry-run --config worker/wrangler.jsonc
+```
+
+### Before a hosted test
+
+- Check that you control the Worker and its exact hostname. Forks should set their own trusted hostname in `src/github/auth.js` before enabling hosted login.
+- Set the four values from the local setup as Worker secrets. Add an independent `LEET2GIT_SIGNING_KEY` with 32 random bytes encoded as 64 lowercase hex characters. Keep these values out of the repository, extension, logs and chat. Keep the existing Chrome callback registered with GitHub.
+- Deploy with the supplied Wrangler config to include the rate limiter. It allows about 60 requests per minute per endpoint at each Cloudflare location, shared by all users there. It limits bursts and cannot guarantee a daily budget. An absent limiter or missing credentials disable login.
+- Only after deploying and checking the Worker, replace `http://127.0.0.1/*` with `https://leet2git-auth.thequ07.workers.dev/*` in the unpacked manifest. Keep the GitHub API permission. Reload the same extension from the same folder so its ID stays the same.
+- Stop the local server and test a fresh sign-in with sync paused. Confirm the expected GitHub account. A cached session alone does not test the Worker. Restore the loopback permission and reload to switch back.
+
+### How a sign-in works
+
+The Worker signs the state, PKCE challenge, client, extension origin, callback, purpose and five-minute lifetime. The extension keeps the signed attempt in memory during sign-in. Only the Worker receives the signature with the code and verifier. The Worker checks the signature before it contacts GitHub. It returns the access token and expiry and discards the refresh token. It never switches a failed exchange to another backend.
+
+The Worker has no shared login table. A signed attempt can be presented again until it expires. GitHub enforces single use of the authorization code. The origin check limits browser access, but a direct client can set its own Origin header. This test setup allows one registered extension ID. Review the public release ID and traffic limits before wider use.

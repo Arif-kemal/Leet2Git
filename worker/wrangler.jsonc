@@ -1,0 +1,11 @@
+{
+    "name":"leet2git-auth",
+    "main":"auth.js",
+    "compatibility_date":"2026-06-01",
+    "workers_dev":true,
+    "preview_urls":false,
+    "observability":{"enabled":false},
+    "ratelimits":[
+        {"name":"AUTH_LIMIT","namespace_id":"43127","simple":{"limit":60,"period":60}}
+    ]
+}
