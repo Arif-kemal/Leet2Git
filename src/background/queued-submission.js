@@ -1,5 +1,5 @@
 import {GitHubAuthError,getGitHubUser} from "../github/auth.js";
-import {listWritableRepositories} from "../github/repositories.js";
+import {isVisibility,listWritableRepositories} from "../github/repositories.js";
 import {synchronizeManagedSubmission,verifyReferenceUpdate} from "../github/synchronization.js";
 import {clearPendingReferenceUpdate,readReadmeIndexSetting,savePendingReferenceUpdate,saveReadmeIndexSetting} from "../storage/storage.js";
 
@@ -11,6 +11,11 @@ function repositoryName(repository){
 }
 
 export function sameQueueDestination(entry,scope){
+    return sameRepository(entry,scope) && isVisibility(entry.repository.visibility) &&
+        entry.repository.visibility===scope.repository.visibility;
+}
+
+export function sameRepository(entry,scope){
     const {accountId,repository}=entry??{};
     const name=repositoryName(repository);
     return !!name && Number.isSafeInteger(accountId) && accountId>0 && Number.isSafeInteger(repository.id) && repository.id>0 &&
@@ -60,7 +65,7 @@ export async function synchronizeQueuedSubmission({entry,pending,session,objectC
         try{
             await checkDestination();
         }catch(error){
-            if(error instanceof GitHubAuthError || ["authentication","destinationChanged","repositoryAccess","storage"].includes(error?.code)){
+            if(error instanceof GitHubAuthError || ["authentication","destinationChanged","repositoryAccess","visibilityChanged","storage"].includes(error?.code)){
                 throw error;
             }
             throw storageError();
@@ -78,7 +83,7 @@ export async function synchronizeQueuedSubmission({entry,pending,session,objectC
         const repositories=await listWritableRepositories(accessToken);
         const repository=repositories.find(({id})=>id===repositoryId);
         await checkScope();
-        if(!sameQueueDestination(entry,{accountId,repository})){
+        if(!sameRepository(entry,{accountId,repository})){
             throw syncError("repositoryAccess","GitHub App write access to the original repository is required.");
         }
         if(pending!==undefined){
@@ -87,6 +92,10 @@ export async function synchronizeQueuedSubmission({entry,pending,session,objectC
             return previous.state==="synced"?commitResult(previous.commitSha,pending,true):{status:"notPublished"};
         }
 
+        //a pending reference check only reads GitHub, a new upload needs the approved audience
+        if(!sameQueueDestination(entry,{accountId,repository})){
+            throw syncError("visibilityChanged","Review the repository visibility before syncing.");
+        }
         let indexSetting;
         try{
             indexSetting=await readReadmeIndexSetting(accountId,repositoryId);

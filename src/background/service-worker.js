@@ -6,9 +6,9 @@ import {captureSubmission} from "../capture/manual-capture.js";
 import {authorizeGitHub,getGitHubUser,GitHubAuthError,isGitHubUser} from "../github/auth.js";
 import {createGitObjectCache} from "../github/git-object-cache.js";
 import {isGitHubUserToken} from "../github/oauth.js";
-import {createRepository,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
+import {createRepository,isVisibility,listWritableRepositories,validateRepositoryCreation} from "../github/repositories.js";
 import {getProblemNotesUrl} from "../github/synchronization.js";
-import {sameQueueDestination,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
+import {sameQueueDestination,sameRepository,settleIndexState,synchronizeQueuedSubmission} from "./queued-submission.js";
 import {createStatisticsRecorder} from "./statistics-recorder.js";
 import {createSyncProcessor,syncQueueAlarm} from "./sync-processor.js";
 import {
@@ -434,7 +434,7 @@ async function updateRepositories(operation){
     //match the saved ID against the eligible list before displaying or updating it
     const selected=requested ?? repositories.find(({id})=>id===saved?.id);
     if(selected && (!creation || requested) && (selected.id!==saved?.id || selected.owner!==saved.owner || selected.name!==saved.name ||
-        selected.defaultBranch!==saved.defaultBranch)){
+        selected.defaultBranch!==saved.defaultBranch || selected.visibility!==saved.visibility)){
         await saveSelectedRepository(accountId,selected);
     }
     let message;
@@ -642,7 +642,7 @@ async function saveManualCapture(...args){
 async function saveCapture(tabId,problemSlug,submissionId,readout,details=false){
     const scope=readout.attempt || readout.problem || details?await readQueueScope().catch(()=>({})):{};
     const {accountId,repository}=scope;
-    const destination={accountId,repository:repository && {id:repository.id,owner:repository.owner,name:repository.name}};
+    const destination={accountId,repository:repository && {id:repository.id,owner:repository.owner,name:repository.name,visibility:repository.visibility}};
     const {result,badge,submissions,syncById}=await saveLeetCodeReadout(tabId,problemSlug,submissionId,readout,{destination,details});
     if(submissions.length){
         const {sync,syncMessage}=await prepareCaptureSync(scope,submissions,syncById,{tabId,problemSlug})
@@ -663,18 +663,23 @@ async function prepareCaptureSync(scope,submissions,syncById,source){
     const observation=Promise.all(observed.map((submission)=>statistics.observe(scope.accountId,submission)));
     const eligible=observed.filter(({submissionId})=>{
         const original=syncById[submissionId];
-        return !original.queued && sameQueueDestination(original,scope);
+        return !original.queued && sameRepository(original,scope);
     });
     let sync;
     let syncMessage;
     if(eligible.length){
-        const {accountId,repository:{id,owner,name}}=scope;
+        const {accountId,repository:{id,owner,name,visibility}}=scope;
+        if(!isVisibility(visibility)){
+            await observation;
+            return {syncMessage:"Refresh repositories to check visibility, then open capture details again."};
+        }
         const batch={...source,submissionIds:eligible.map(({submissionId})=>submissionId)};
-        if(await captureSyncApproved(scope)){
+        const sameAudience=eligible.every(({submissionId})=>sameQueueDestination(syncById[submissionId],scope));
+        if(sameAudience && await captureSyncApproved(scope)){
             const result=await enqueueCaptures(scope,eligible,batch).catch(queueAdmissionFailure);
             syncMessage=result.message;
         }else{
-            sync={destination:{accountId,repository:{id,owner,name}},source:batch};
+            sync={destination:{accountId,repository:{id,owner,name,visibility}},source:batch};
         }
     }else if(!scope.repository){
         syncMessage="Select a GitHub repository before capturing submissions to sync them.";
@@ -700,7 +705,7 @@ async function confirmCaptureSync(key){
         if(!sameQueueDestination(preview.destination,scope)){
             return {status:"failed",message:captureDestinationChanged};
         }
-        const submissions=await readVerifiedCaptures(preview.source,(destination)=>sameQueueDestination(destination,scope));
+        const submissions=await readVerifiedCaptures(preview.source,(destination)=>sameRepository(destination,scope));
         if(submissions.length!==preview.source.submissionIds.length){
             return {status:"failed",message:"The captured results changed. Open capture details again to review them."};
         }
@@ -763,18 +768,26 @@ async function executeSyncEntry({entry,pending}){
     function destinationChanged(){
         return Object.assign(new Error(syncSelectionChanged),{code:"destinationChanged"});
     }
-    if(!scope.canProcess || !sameQueueDestination(entry,scope) ||
-        (entry.submission.isSample?!scope.canProcessSamples:!await captureSyncApproved(scope))){
+    //a queue entry carries its own approved visibility, independent of later captures
+    if(!scope.canProcess || !sameRepository(entry,scope) || (entry.submission.isSample?!scope.canProcessSamples:
+        !sameRepository(await readCaptureSyncApproval(scope.accountId,scope.repository.id),scope))){
         throw destinationChanged();
     }
+    function checkVisibility(repository){
+        if(!pending && !sameQueueDestination(entry,{accountId:entry.accountId,repository})){
+            throw Object.assign(new Error("Review the repository visibility."),{code:"visibilityChanged"});
+        }
+    }
+    checkVisibility(scope.repository);
     const {session}=scope;
     try{
         return await synchronizeQueuedSubmission({entry,pending,session,objectCache,
             checkDestination:async()=>{
                 const repository=await readSelectedRepository(entry.accountId);
-                if(!sameQueueDestination(entry,{accountId:entry.accountId,repository})){
+                if(!sameRepository(entry,{accountId:entry.accountId,repository})){
                     throw destinationChanged();
                 }
+                checkVisibility(repository);
                 if(!await isCurrentSession(session).catch(showConnectionError)){
                     throw new GitHubAuthError(accountChanged);
                 }
@@ -788,7 +801,7 @@ async function executeSyncEntry({entry,pending}){
             }
         });
     }catch(error){
-        if(error.code==="repositoryAccess" || error.status===403 || error.status===404){
+        if(error.code==="repositoryAccess" || error.code==="visibilityChanged" || error.status===403 || error.status===404){
             repositoryCache=undefined;
             objectCache.clear();
         }
@@ -1014,7 +1027,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             !Number.isSafeInteger(repositoryId) || repositoryId<=0){
             return;
         }
-        processor.retry({id,accountId,repositoryId}).catch(()=>({status:"failed",message:"Leet2Git could not retry the submission."}))
+        processor.retry({id,accountId,repositoryId,review:message.review}).catch(()=>({status:"failed",message:"Leet2Git could not retry the submission."}))
             .then(sendResponse);
         return true;
     }

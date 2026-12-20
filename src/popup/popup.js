@@ -324,9 +324,13 @@ function showQueue(result,actionMessage){
             const accountId=repositoryAccountId;
             const repositoryId=activeRepositoryId;
             button.type="button";
-            button.textContent="Retry";
-            button.setAttribute("aria-label",`Retry ${entry.label}`);
-            button.addEventListener("click",()=>runQueueAction({type:"github.retryQueue",id:entry.id,accountId,repositoryId},button,"Requesting a retry…"));
+            button.textContent=entry.review?`Send this submission to ${entry.review}`:"Retry";
+            button.setAttribute("aria-label",`${button.textContent} · ${entry.label}`);
+            const retry={type:"github.retryQueue",id:entry.id,accountId,repositoryId};
+            if(entry.review){
+                retry.review=entry.review;
+            }
+            button.addEventListener("click",()=>runQueueAction(retry,button,"Requesting a retry…"));
             row.append(button);
         }
         queueEntries.append(row);

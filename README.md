@@ -41,7 +41,11 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 2. Capture an **Accepted** result with a displayed submission date and time. If needed, capture **Description** in the same tab to add problem details. Check that the preview shows the repository and submission ID before the queue changes. Click **Confirm GitHub synchronization**, then capture the same result again while paused. Check that the queue and statistics each show one submission.
 3. Click **Resume sync**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
 
-Approval is remembered for the GitHub account and repository shown in the preview. The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
+We remember the GitHub account, repository and visibility you approved. If visibility changes, use **Refresh repositories** and check the destination. The queue keeps your code. Each blocked upload needs its own approval. Older entries without visibility need the same review. Approving a queued upload does not turn on automatic sync for the new visibility.
+
+We check visibility before uploading files and again before updating the branch. GitHub can change visibility between requests. Making a repository public also exposes its existing code. Keep sensitive work in a separate private repository.
+
+The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
 
 ### Meet the capture cats
 

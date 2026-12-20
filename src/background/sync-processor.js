@@ -1,6 +1,7 @@
-import {readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,snapshotSyncQueue,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
+import {approveQueuedVisibility,readSyncQueue,removeSyncEntry,resumeQueuedAuthentication,snapshotSyncQueue,syncQueueFailureMessages,updateSyncEntry} from "../storage/sync-queue.js";
 import {clearPendingReferenceUpdate,readAutomaticSyncPaused,readPendingReferenceUpdate,saveAutomaticSyncPaused} from "../storage/storage.js";
-import {sameQueueDestination} from "./queued-submission.js";
+import {sameRepository} from "./queued-submission.js";
+import {isVisibility} from "../github/repositories.js";
 import {classifySyncFailure,maxSyncAttempts,retryDeadline} from "./sync-retry.js";
 
 export const syncQueueAlarm="leet2git.syncQueue";
@@ -20,7 +21,7 @@ function matchesRequest(scope,{accountId,repositoryId}){
 }
 
 function eligibleDestination(entry,scope){
-    return scope.canProcess && sameQueueDestination(entry,scope) && (!entry.submission.isSample || scope.canProcessSamples!==false);
+    return scope.canProcess && sameRepository(entry,scope) && (!entry.submission.isSample || scope.canProcessSamples!==false);
 }
 
 function scopeWarning(scope){
@@ -51,6 +52,12 @@ function dueAt(entry){
     return Infinity;
 }
 
+function reviewDestination(repository){
+    if(isVisibility(repository?.visibility)){
+        return `${repository.owner}/${repository.name} (${repository.visibility})`;
+    }
+}
+
 function retryableByUser(entry){
     return (entry.state==="blocked" || entry.state==="uncertain") &&
         (entry.nextAt===undefined || (entry.state==="blocked" && entry.nextAt<=Date.now())) && entry.failure!=="authentication";
@@ -70,7 +77,7 @@ async function nextEntry(getScope,manual){
         return {};
     }
     const scope=await getScope();
-    if(manual && !sameQueueDestination(manual.scope,scope)){
+    if(manual && !sameRepository(manual.scope,scope)){
         return {scopeChanged:true};
     }
     if(!scope.canProcess){
@@ -108,7 +115,7 @@ async function nextEntry(getScope,manual){
 }
 
 function safeFailure(error){
-    if(error?.outcomeUnknown!==true && ["authentication","repositoryAccess","destinationChanged"].includes(error?.code)){
+    if(error?.outcomeUnknown!==true && ["authentication","repositoryAccess","destinationChanged","visibilityChanged"].includes(error?.code)){
         return {state:"blocked",failure:error.code};
     }
     if(error?.outcomeUnknown!==true && error?.code==="storage"){
@@ -350,7 +357,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
     async function status(){
         const scope=await getScope();
         const entries=await readSyncQueue();
-        const visible=entries.filter((entry)=>sameQueueDestination(entry,scope));
+        const visible=entries.filter((entry)=>sameRepository(entry,scope));
         const waitingCount=entries.length-visible.length;
         const canControl=selectedScope(scope);
         const automaticPaused=canControl && await readAutomaticSyncPaused(scope.accountId,scope.repository.id);
@@ -360,9 +367,12 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
         const foreignPending=pending?.accountId!==undefined && pending.accountId!==scope.accountId;
         const projected=visible.map((entry)=>{
             const {id,submission,state,failure,nextAt}=entry;
-            return {id,
+            const changed=failure==="visibilityChanged";
+            const review=changed?reviewDestination(scope.repository):undefined;
+            return {id,...(review?{review}:{}),
                 label:`${submission.problemTitle} · ${submission.language} · ${submission.status}`,state,
-                message:syncQueueFailureMessages[failure],nextAt,canRetry:eligibleDestination(entry,scope) && !foreignPending &&
+                message:changed && !review?"Refresh repositories to check visibility.":syncQueueFailureMessages[failure],
+                nextAt,canRetry:(!changed || !!review) && eligibleDestination(entry,scope) && !foreignPending &&
                     nextRetryAt===undefined && retryableByUser(entry)};
         });
         const waitingMessage=foreignPending?"An earlier GitHub update is waiting for its original account.":
@@ -371,7 +381,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             visible.some((entry)=>!eligibleDestination(entry,scope))?"Sample submissions require the unpacked extension and the development test repository.":undefined;
         return {available:true,accountId:scope.accountId,repositoryId:scope.repository?.id,entries:projected,waitingCount,waitingMessage,
             canControl,automaticPaused,running:!!running,nextRetryAt,
-            lastResult:sameQueueDestination(lastCompleted?.scope,scope)?lastCompleted.result:undefined};
+            lastResult:sameRepository(lastCompleted?.scope,scope)?lastCompleted.result:undefined};
     }
 
     async function setPaused(input){
@@ -383,7 +393,7 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             const {accountId,repositoryId,paused}=input;
             if(await readAutomaticSyncPaused(accountId,repositoryId)!==paused){
                 await saveAutomaticSyncPaused(accountId,repositoryId,paused);
-                if(paused && manualPass && sameQueueDestination(manualPass.scope,scope)){
+                if(paused && manualPass && sameRepository(manualPass.scope,scope)){
                     manualPass.stopped=true;
                 }
             }
@@ -446,7 +456,14 @@ export function createSyncProcessor({getScope,execute,settle,notify}){
             (pending?.queueId!==id && entries.some((item)=>item.id===pending?.queueId))){
             return {status:"failed",message:"Verify the earlier GitHub update before retrying this submission."};
         }
-        await updateSyncEntry(id,{state:"queued",attempts:0,nextAt:undefined,failure:undefined});
+        if(entry.failure==="visibilityChanged"){
+            if(!input.review || input.review!==reviewDestination(scope.repository) ||
+                !await approveQueuedVisibility(id,scope.repository.visibility)){
+                return {status:"failed",message:"Refresh repositories and review the destination again."};
+            }
+        }else{
+            await updateSyncEntry(id,{state:"queued",attempts:0,nextAt:undefined,failure:undefined});
+        }
         notify();
         return drain(id,{scope:{accountId:scope.accountId,repository:scope.repository},ids:new Set([id])});
     }

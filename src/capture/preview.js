@@ -33,11 +33,11 @@ function showSynchronization(key,result){
     if(!result.sync){
         return;
     }
-    const {destination:{repository:{owner,name}},source:{submissionIds}}=result.sync;
+    const {destination:{repository:{owner,name,visibility}},source:{submissionIds}}=result.sync;
     const confirmation=document.querySelector("#sync-confirmation");
     const button=document.querySelector("#sync-confirm");
     const ids=submissionIds.map((submissionId)=>`#${submissionId}`).join(", ");
-    document.querySelector("#sync-destination").textContent=`Sync ${ids} to the default branch of ${owner}/${name}?`;
+    document.querySelector("#sync-destination").textContent=`Sync ${ids} to the default branch of ${owner}/${name}${visibility?` (${visibility})`:""}?`;
     confirmation.hidden=false;
     button.addEventListener("click",async()=>{
         button.disabled=true;

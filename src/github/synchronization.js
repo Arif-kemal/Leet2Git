@@ -1,3 +1,4 @@
+import {repositoryVisibility} from "./repositories.js";
 import {classifyRateLimit,githubRequest} from "./api.js";
 import {getManagedFiles,hashManagedContent,managedSubmissionPaths,parseManagedMetadata,planManagedSubmission} from "./managed-submission-files.js";
 import {indexEntryFromMetadata,IndexConflictError,inspectReadmeIndex,updateReadmeIndex} from "./readme-index.js";
@@ -510,6 +511,23 @@ async function synchronizeFiles({accessToken,repository,objectCache,commitMessag
         return {state:"unchanged"};
     }
 
+    async function checkRepository(){
+        const {data:currentRepository}=await request("");
+        if(currentRepository?.id!==repository.id){
+            throw new GitHubSyncError("repositoryChanged","The GitHub repository changed during synchronization. Refresh repositories before trying again.");
+        }
+        if(repository.visibility!==undefined && repositoryVisibility(currentRepository)!==repository.visibility){
+            throw new GitHubSyncError("visibilityChanged","Review the repository visibility before syncing.");
+        }
+        if(currentRepository.default_branch!==branch){
+            throw branchChanged();
+        }
+    }
+
+    //GitHub stores uploaded objects even before the branch reference is updated
+    if(repository.visibility!==undefined){
+        await checkRepository();
+    }
     await beforeWrite();
     //build on the current tree to preserve unrelated files and learning notes
     const newTree=await request("/git/trees","POST",{
@@ -530,13 +548,7 @@ async function synchronizeFiles({accessToken,repository,objectCache,commitMessag
     }
 
     await recordReferenceUpdate({branch,previousSha,commitSha,...indexResult});
-    const {data:currentRepository}=await request("");
-    if(currentRepository?.id!==repository.id){
-        throw new GitHubSyncError("repositoryChanged","The GitHub repository changed during synchronization. Refresh repositories before trying again.");
-    }
-    if(currentRepository.default_branch!==branch){
-        throw branchChanged();
-    }
+    await checkRepository();
     //ref updates have no expected-old-SHA field, so check the head again just before the fast-forward request
     const {data:currentBranch}=await request(`/branches/${encodeURIComponent(branch)}`);
     if(currentBranch?.name!==branch || typeof currentBranch.protected!=="boolean"){

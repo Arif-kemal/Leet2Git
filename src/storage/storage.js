@@ -66,8 +66,8 @@ export async function readSelectedRepository(accountId){
     return selection?.accountId===accountId?selection:undefined;
 }
 
-export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch}){
-    return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch}});
+export function saveSelectedRepository(accountId,{id,owner,name,defaultBranch,visibility}){
+    return chrome.storage.local.set({[`githubRepository:${accountId}`]:{accountId,id,owner,name,defaultBranch,visibility}});
 }
 
 export async function readCaptureSyncApproval(accountId,repositoryId){
@@ -75,8 +75,8 @@ export async function readCaptureSyncApproval(accountId,repositoryId){
     return (await chrome.storage.local.get(key))[key];
 }
 
-export function saveCaptureSyncApproval(accountId,{id,owner,name}){
-    return chrome.storage.local.set({[`githubCaptureSyncApproval:${accountId}:${id}`]:{accountId,repository:{id,owner,name}}});
+export function saveCaptureSyncApproval(accountId,{id,owner,name,visibility}){
+    return chrome.storage.local.set({[`githubCaptureSyncApproval:${accountId}:${id}`]:{accountId,repository:{id,owner,name,visibility}}});
 }
 
 export async function readAutomaticSyncPaused(accountId,repositoryId){

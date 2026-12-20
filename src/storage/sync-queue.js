@@ -1,3 +1,4 @@
+import {isVisibility} from "../github/repositories.js";
 import {normalizeSubmission} from "../github/submission.js";
 import {submissionFolder} from "../github/submission-files.js";
 
@@ -16,6 +17,7 @@ export const syncQueueFailureMessages=Object.freeze({
     temporaryGitHub:"GitHub is temporarily unavailable. A retry is scheduled.",
     authentication:"Waiting for GitHub authentication.",
     destinationChanged:"Select the original repository to continue.",
+    visibilityChanged:"Refresh repositories and review the visibility before sending this submission.",
     repositoryAccess:"Repository access required.",
     fileConflict:"Files in GitHub conflict with this submission.",
     branchProtected:"GitHub protects this branch.",
@@ -50,15 +52,16 @@ function nonnegativeInteger(value){
 }
 
 function submissionData({accountId,repository,submission}){
-    const {id,owner,name}=repository??{};
-    if(!positiveId(accountId) || !positiveId(id) || typeof owner!=="string" || !owner || owner.length>100 ||
+    const {id,owner,name,visibility}=repository??{};
+    if((visibility!==undefined && !isVisibility(visibility)) || !positiveId(accountId) || !positiveId(id) || typeof owner!=="string" || !owner || owner.length>100 ||
         /[^a-z0-9_-]/i.test(owner) || typeof name!=="string" || !name || name.length>100 ||
         /[^a-z0-9._-]/i.test(name) || name==="." || name===".."){
         throw new SyncQueueError("invalid","A queued submission requires a valid GitHub account and repository.");
     }
     const normalized=normalizeSubmission(submission);
     submissionFolder(normalized);
-    return {accountId,repository:{id,owner,name},submission:normalized};
+    //old records stay readable but need a visibility review before upload
+    return {accountId,repository:{id,owner,name,...(visibility!==undefined?{visibility}:{})},submission:normalized};
 }
 
 function processingData({state,attempts,nextAt,failure}){
@@ -232,6 +235,21 @@ export async function updateSyncEntry(id,patch){
         const changed=!matchesFields(entries[index],updated);
         entries[index]=updated;
         return {value:updated,changed};
+    });
+}
+
+export function approveQueuedVisibility(id,visibility){
+    return modifyQueue((entries)=>{
+        const entry=entries.find((item)=>item.id===id);
+        if(entry?.state!=="blocked" || entry.failure!=="visibilityChanged" || !isVisibility(visibility)){
+            return {value:false,changed:false};
+        }
+        entry.repository={...entry.repository,visibility};
+        entry.state="queued";
+        entry.attempts=0;
+        delete entry.failure;
+        delete entry.nextAt;
+        return {value:true,changed:true};
     });
 }
 

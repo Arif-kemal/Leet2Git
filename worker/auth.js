@@ -14,14 +14,29 @@ function settings(env){
     const key=env.LEET2GIT_SIGNING_KEY;
     const extension=/^chrome-extension:\/\/([a-p]{32})$/.exec(origin)?.[1];
     if(extension && redirectUri===`https://${extension}.chromiumapp.org/github` && isGitHubAppCredentials({clientId,clientSecret}) &&
-        typeof key==="string" && /^[0-9a-f]{64}$/.test(key) && key!==clientSecret && env.AUTH_LIMIT?.limit){
+        typeof key==="string" && /^[0-9a-f]{64}$/.test(key) && key!==clientSecret && env.AUTH_LIMIT?.limit && env.AUTH_BURST?.limit){
         return {clientId,clientSecret,origin,redirectUri,key};
     }
 }
 
+function signingKey(config){
+    return crypto.subtle.importKey("raw",encoder.encode(config.key),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+}
+
+//use a rotating bucket so the limiter never receives a raw address
+async function burstKey(request,config,path){
+    const address=request.headers.get("CF-Connecting-IP");
+    if(!address){
+        return `unknown:${path}`;
+    }
+    const input=JSON.stringify(["leet2git.burst.v1",path,Math.floor(Date.now()/300000),address]);
+    const bytes=await crypto.subtle.sign("HMAC",await signingKey(config),encoder.encode(input));
+    return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
+
 //rebuild the signed fields from trusted settings and the verifier on exchange
 async function attemptSignature(config,state,challenge,issuedAt,signature){
-    const key=await crypto.subtle.importKey("raw",encoder.encode(config.key),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+    const key=await signingKey(config);
     const content=encoder.encode(JSON.stringify(["leet2git.github.exchange.v1",config.clientId,config.origin,config.redirectUri,
         state,challenge,issuedAt,issuedAt+authorizationLifetime]));
     if(signature){
@@ -85,8 +100,8 @@ async function handle(request,env){
     if(request.headers.get("Content-Type")?.split(";",1)[0].trim().toLowerCase()!=="application/json"){
         return send(415,invalid);
     }
-    const {success}=await env.AUTH_LIMIT.limit({key:url.pathname});
-    if(!success){
+    const burst=await env.AUTH_BURST.limit({key:await burstKey(request,config,url.pathname)});
+    if(!burst.success || !(await env.AUTH_LIMIT.limit({key:url.pathname})).success){
         return send(429,{error:"Too many sign-in requests."});
     }
     let data;

@@ -120,12 +120,12 @@ async function renderPreview(result,sendMessage){
 
 test("shows the destination and waits for the confirmation button before requesting synchronization",async()=>{
     const messages=[];
-    const {nodes,confirm,key}=await renderPreview({sync:{destination:{repository:{owner:"owner",name:"solutions"}},
+    const {nodes,confirm,key}=await renderPreview({sync:{destination:{repository:{owner:"owner",name:"solutions",visibility:"public"}},
         source:{submissionIds:["123456"]}}},async(message)=>{
         messages.push(structuredClone(message));
         return {status:"queued",message:"Submission queued."};
     });
-    assert.equal(nodes["#sync-destination"].textContent,"Sync #123456 to the default branch of owner/solutions?");
+    assert.equal(nodes["#sync-destination"].textContent,"Sync #123456 to the default branch of owner/solutions (public)?");
     assert.equal(nodes["#sync-confirmation"].hidden,false);
     assert.deepEqual(messages,[]);
     await confirm();
@@ -409,13 +409,14 @@ test("shows a simple error without injecting on contests and unsupported URLs",a
     const {values,windows}=mockChrome(context,()=>assert.fail("Unexpected page injection"));
     await captureSubmission("other-command",{id:42,url});
     assert.deepEqual(windows,[]);
-    for(const unsupported of [undefined,"chrome://extensions/","https://leetcode.com/contest/weekly-contest-1/problems/two-sum/",
+    for(const unsupported of [undefined,"https://leetcode.com/u/someone/","https://leetcode.com/problems/two-sum/solutions/123456/",
+        "chrome://extensions/","https://leetcode.com/contest/weekly-contest-1/problems/two-sum/",
         "https://leetcode.com/submissions/detail/123456/","https://leetcode.com/problems/two-sum/submissions/",
         `${url}check/`,url.replace("https:","http:"),url.replace("leetcode.com","leetcode.com.example.org"),
         descriptionUrl.replace("/description/","/"),`${descriptionUrl}other/`]){
         await captureSubmission("capture-submission",{id:42,url:unsupported});
     }
-    assert.equal(windows.length,10);
+    assert.equal(windows.length,12);
     for(const {message} of Object.values(values)){
         assert.match(message,/Open one of your LeetCode practice submission results/);
     }

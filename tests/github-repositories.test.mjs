@@ -186,7 +186,7 @@ test("selects and changes a repository locally using verified API metadata",asyn
     const selected=await request({...selection(publicRepository.id),owner:"untrusted",defaultBranch:"untrusted"});
     assert.deepEqual(selected.selected,publicMetadata);
     assert.deepEqual((await request(selection(privateRepository.id))).selected,privateMetadata);
-    assert.deepEqual(local,{"githubRepository:42":{accountId:42,id:102,owner:"example",name:"beta",defaultBranch:"development"}});
+    assert.deepEqual(local,{"githubRepository:42":{accountId:42,id:102,owner:"example",name:"beta",defaultBranch:"development",visibility:"private"}});
     assert.deepEqual(localAccess,["TRUSTED_CONTEXTS"]);
     assert.equal(fetchMock.mock.callCount(),3);
     assert.doesNotMatch(JSON.stringify(selected),/ghu_|accessToken|permissions/);
@@ -331,7 +331,7 @@ test("refreshes cached access after creation and selects verified repository met
     assert.deepEqual(result.created,createdMetadata);
     assert.deepEqual(result.selected,{...createdMetadata,defaultBranch:"verified-branch"});
     assert.deepEqual(local["githubRepository:42"],{
-        accountId:user.id,id:createdRepository.id,owner:user.login,name:createdRepository.name,defaultBranch:"verified-branch"
+        accountId:user.id,id:createdRepository.id,owner:user.login,name:createdRepository.name,defaultBranch:"verified-branch",visibility:"private"
     });
     assert.deepEqual((await request("github.repositories")).selected,result.selected);
     assert.equal(listingRequests,2);

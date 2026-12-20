@@ -41,8 +41,8 @@ function session(expiresAt=Date.now()+3600000){
     return {accessToken:token,expiresAt,user};
 }
 
-function selection({id,owner,name,default_branch:defaultBranch}){
-    return {accountId:user.id,id,owner:owner.login,name,defaultBranch};
+function selection({id,owner,name,default_branch:defaultBranch,private:isPrivate,visibility}){
+    return {accountId:user.id,id,owner:owner.login,name,defaultBranch,visibility:visibility??(isPrivate?"private":"public")};
 }
 
 function syncMessage(repositoryId=repository.id,sampleKey="wrong-answer"){
@@ -1357,7 +1357,7 @@ test("keeps an offline submission queued for its original repository when anothe
     assert.equal((await request(syncMessage())).status,"queued");
     const [entry]=queuedEntries(local);
     assert.equal(entry.state,"retry");
-    assert.deepEqual(entry.repository,{id:repository.id,owner:repository.owner.login,name:repository.name});
+    assert.deepEqual(entry.repository,{id:repository.id,owner:repository.owner.login,name:repository.name,visibility:"private"});
     const retryAlarm=alarms.get(alarmName);
     assert.equal(retryAlarm?.scheduledTime,entry.nextAt);
 
@@ -1588,7 +1588,8 @@ test("deduplicates a concurrent sample sync and completes against the original s
         const result=await first;
         assert.equal(result.status,"synced",result.message);
         assert.equal(result.commitSha,newCommit);
-        assert.equal(calls.indexOf(patchRef)+1,11);
+        assert.equal(calls.indexOf(patchRef)+1,12);
+        assert.equal(calls.filter((call)=>call===`GET ${repoPath}`).length,2);
         assert.equal((await changing).selected?.id,otherRepository.id);
         assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
     }finally{
@@ -2018,4 +2019,123 @@ test("manual capture can restore the opted-in GitHub account after extension rel
     assert.equal(preview.sync.destination.accountId,user.id);
     assert.deepEqual(auth,["/github/start","/github/exchange"]);
     assert.deepEqual(queuedEntries(worker.local),[]);
+});
+
+test("a private capture stays queued after publication until this exact upload is approved",async(context)=>{
+    const routes={...authRoutes(),...gitRoutes()};
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local,restart}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    assert.equal(first.preview.sync.destination.repository.visibility,"private");
+    assert.equal((await request(first.message,first.sender)).status,"queued");
+    const [saved]=queuedEntries(local);
+    assert.equal(saved.repository.visibility,"private");
+    const published={...repository,private:false,visibility:"public"};
+    routes[repositoriesPath]=()=>Response.json({repositories:[published]});
+    routes[`GET ${repoPath}`]=()=>Response.json(published);
+    await request(manualMessage());
+    assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
+    assert.deepEqual(writeCalls(calls),[]);
+    await restart();
+    await request("github.refreshRepositories");
+    const {entries:[review]}=await request("github.queueStatus");
+    assert.equal(review.review,`${user.login}/${repository.name} (public)`);
+    assert.equal(review.canRetry,true);
+    assertFailed(await request(retryMessage(saved.id)),/review/i);
+    assertFailed(await request({...retryMessage(saved.id),review:review.review.replace("public","private")}),/review/i);
+    await request(manualMessage());
+    assert.deepEqual(writeCalls(calls),[]);
+    const next=await capture(resultUrl.replace("123456","123457"));
+    assert.equal(next.preview.sync.destination.repository.visibility,"public");
+    assert.equal(queuedEntries(local).length,1);
+    const result=await request({...retryMessage(saved.id),review:review.review});
+    assert.equal(result.status,"synced",result.message);
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.equal(local["githubCaptureSyncApproval:42:101"].repository.visibility,"private");
+});
+
+test("stale previews and a refreshed internal selection never authorize another audience",async(context)=>{
+    const routes=authRoutes();
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    routes[repositoriesPath]=()=>Response.json({repositories:[{...repository,visibility:"internal"}]});
+    await request("github.refreshRepositories");
+    assertFailed(await request(first.message,first.sender),/destination changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+    const next=await capture();
+    assert.equal(next.preview.sync.destination.repository.visibility,"internal");
+    assert.equal((await request(next.message,next.sender)).status,"queued");
+    assert.equal(queuedEntries(local)[0].repository.visibility,"internal");
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("legacy approvals and pending uploads without visibility require a fresh decision",async(context)=>{
+    const routes={...authRoutes(),...gitRoutes()};
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    await request(first.message,first.sender);
+    delete local["githubCaptureSyncApproval:42:101"].repository.visibility;
+    delete queuedEntries(local)[0].repository.visibility;
+    const fresh=await capture(resultUrl.replace("123456","123457"));
+    assert.equal(fresh.preview.sync.destination.repository.visibility,"private");
+    await request(manualMessage());
+    assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
+    assert.equal(queuedEntries(local)[0].submission.code,acceptedCode);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+for(const phase of ["before upload","before publication"]){
+    test(`blocks visibility drift ${phase} even if the installation listing is stale`,async(context)=>{
+        const routes={...authRoutes(),...gitRoutes()};
+        let checks=0;
+        routes[`GET ${repoPath}`]=()=>Response.json(phase==="before publication" && checks++===0?
+            repository:{...repository,private:false,visibility:"public"});
+        const calls=mockGitHub(context,routes);
+        const {request,capture,local}=await mockWorker(context);
+        await request(pauseMessage(true));
+        const first=await capture();
+        await request(first.message,first.sender);
+        await request(manualMessage());
+        assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
+        assert.equal(local[pendingKey],undefined);
+        assert.deepEqual(writeCalls(calls),phase==="before upload"?[]:[postTree,postCommit]);
+    });
+}
+
+test("the service worker ignores completed readouts on community solution pages",async context=>{
+    const calls=mockGitHub(context);
+    const worker=await mockWorker(context);
+    const {toggle,setting,send,saved}=liveSession(worker);
+    await setting(true);
+    await toggle(42);
+    for(const view of ["solutions/123456/","discuss/123456/","editorial/","solutions/submissions/123456/"]){
+        const result=await send(42,"https://leetcode.com/problems/two-sum/"+view,{panelId:"123456"});
+        assert.deepEqual(result,{active:true});
+    }
+    assert.equal(saved(42).problems["two-sum"],undefined);
+    assert.deepEqual(queuedEntries(worker.local),[]);
+    assert.deepEqual(calls,[]);
+});
+
+test("an unknown or inconsistent visibility never uploads code",async context=>{
+    const routes={...authRoutes(),...gitRoutes()};
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    await request(first.message,first.sender);
+    routes[`GET ${repoPath}`]=()=>Response.json({...repository,private:undefined});
+    await request(manualMessage());
+    assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
+    const {entries:[entry]}=await request("github.queueStatus");
+    routes[`GET ${repoPath}`]=()=>Response.json({...repository,visibility:"public",private:true});
+    await request({...retryMessage(entry.id),review:entry.review});
+    assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
+    assert.deepEqual(writeCalls(calls),[]);
 });

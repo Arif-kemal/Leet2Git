@@ -1,5 +1,20 @@
 import {classifyRateLimit,githubApiUrl,githubRequest} from "./api.js";
 
+export function repositoryVisibility({visibility,private:isPrivate}={}){
+    if(typeof isPrivate!=="boolean"){
+        return;
+    }
+    if(visibility==="internal"){
+        return "internal";
+    }
+    const expected=isPrivate?"private":"public";
+    return visibility===undefined || visibility===expected?expected:undefined;
+}
+
+export function isVisibility(value){
+    return value==="private" || value==="public" || value==="internal";
+}
+
 function isRepositoryName(name){
     return typeof name==="string" && name.length>0 && name.length<=100 && !/[^a-z0-9._-]/i.test(name) &&
         name!=="." && name!==".." && !/\.(git|wiki)$/i.test(name);
@@ -111,12 +126,13 @@ async function listInstallationRepositories(installationId,options){
                     !Number.isSafeInteger(repository.id) || repository.id<=0){
                     continue;
                 }
-                const {id,owner,name,default_branch:defaultBranch,private:isPrivate,visibility}=repository;
+                const {id,owner,name,default_branch:defaultBranch}=repository;
+                const visibility=repositoryVisibility(repository);
                 if(typeof owner?.login!=="string" || !owner.login || typeof name!=="string" || !name ||
-                    typeof defaultBranch!=="string" || !defaultBranch || typeof isPrivate!=="boolean"){
+                    typeof defaultBranch!=="string" || !defaultBranch || !visibility){
                     continue;
                 }
-                repositories.push({id,owner:owner.login,name,defaultBranch,visibility:visibility==="internal"?"internal":isPrivate?"private":"public"});
+                repositories.push({id,owner:owner.login,name,defaultBranch,visibility});
             }
         }
     }catch(error){

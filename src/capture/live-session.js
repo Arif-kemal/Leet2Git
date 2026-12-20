@@ -113,7 +113,12 @@ export function createLiveCapture(saveReadout,prepareCapture){
     }
 
     async function reviewOrCapture(tabId,activity,page,message){
-        const routeId=page.path.match(/\/submissions\/([1-9]\d*)\/?$/)?.[1];
+        const view=page.path.slice(`/problems/${page.problemSlug}`.length);
+        const routeId=view.match(/^\/submissions\/([1-9]\d*)\/?$/)?.[1];
+        //recheck the document URL in the service worker before accepting a readout
+        if(!routeId && !/^\/?(?:description\/?|submissions\/?)?$/.test(view)){
+            return {active:true};
+        }
         const readout=message.readout;
         const submissionId=readout.attempt?.submissionId??routeId;
         if(submissionId!==undefined && (typeof submissionId!=="string" || !/^[1-9]\d{0,127}$/.test(submissionId) ||

@@ -6,6 +6,7 @@
     "preview_urls":false,
     "observability":{"enabled":false},
     "ratelimits":[
+        {"name":"AUTH_BURST","namespace_id":"43128","simple":{"limit":12,"period":10}},
         {"name":"AUTH_LIMIT","namespace_id":"43127","simple":{"limit":60,"period":60}}
     ]
 }

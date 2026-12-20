@@ -130,7 +130,7 @@ async function createFixture(){
     const repository={id:10000+number,owner:user,name:target,default_branch:branch,private:true,archived:false,disabled:false,
         permissions:{push:true}};
     const other={...repository,id:20000+number,name:"Ordinary-Repository"};
-    const selected={accountId:user.id,id:repository.id,owner:account,name:target,defaultBranch:branch};
+    const selected={accountId:user.id,id:repository.id,owner:account,name:target,defaultBranch:branch,visibility:"private"};
     const token="ghu_benchmark_fixture";
     const local={[`githubRepository:${user.id}`]:selected};
     const session={githubSession:{accessToken:token,user,expiresAt:Date.now()+3600000}};

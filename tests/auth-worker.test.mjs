@@ -14,6 +14,7 @@ const env={
     LEET2GIT_EXTENSION_ORIGIN:origin,
     LEET2GIT_REDIRECT_URI:redirectUri,
     LEET2GIT_SIGNING_KEY:"ab".repeat(32),
+    AUTH_BURST:{limit:async()=>({success:true})},
     AUTH_LIMIT:{limit:async()=>({success:true})}
 };
 const headers={Origin:origin,"Content-Type":"application/json"};
@@ -102,7 +103,7 @@ test("rejects misconfiguration, rate limits, unexpected fields, routes, media ty
     const upstream=context.mock.method(globalThis,"fetch",()=>assert.fail());
     const data=await start();
     for(const change of [{LEET2GIT_SIGNING_KEY:""},{LEET2GIT_GITHUB_CLIENT_SECRET:""},
-        {LEET2GIT_REDIRECT_URI:redirectUri+"/"},{AUTH_LIMIT:null},{AUTH_LIMIT:{limit(){throw new Error("private");}}}]){
+        {LEET2GIT_REDIRECT_URI:redirectUri+"/"},{AUTH_BURST:null},{AUTH_LIMIT:null},{AUTH_LIMIT:{limit(){throw new Error("private");}}}]){
         const response=await post("/github/exchange",data,{...env,...change});
         assert.equal(response.status,503);
         assert.doesNotMatch(await response.text(),/private/);
@@ -180,4 +181,32 @@ test("hosted sign-in never falls back to loopback on a missing envelope or netwo
     calls.mock.mockImplementation(()=>{throw new Error("offline");});
     await assert.rejects(authorizeGitHub(),/service did not respond/);
     assert.deepEqual(calls.mock.calls.map(call=>call.arguments[0]),[url+"/github/start",url+"/github/start"]);
+});
+
+test("a source burst stops before the shared limit and uses separate rotating keys",async context=>{
+    const upstream=context.mock.method(globalThis,"fetch",()=>assert.fail());
+    const clock=context.mock.method(Date,"now",()=>1700000000000);
+    const keys=[];
+    const shared=context.mock.fn(()=>({success:true}));
+    const config={...env,AUTH_LIMIT:{limit:shared},AUTH_BURST:{limit:({key})=>{
+        keys.push(key);
+        return {success:false};
+    }}};
+    async function blocked(address,path="/github/start"){
+        const response=await worker.fetch(new Request(url+path,{
+            method:"POST",headers:{...headers,"CF-Connecting-IP":address},body:"{}"
+        }),config);
+        assert.equal(response.status,429);
+        assert.ok(!keys.at(-1).includes(address));
+    }
+    await blocked("192.0.2.10");
+    await blocked("192.0.2.10");
+    assert.equal(keys[0],keys[1]);
+    await blocked("192.0.2.11");
+    await blocked("192.0.2.10","/github/exchange");
+    clock.mock.mockImplementation(()=>1700000300000);
+    await blocked("192.0.2.10");
+    assert.equal(new Set(keys).size,4);
+    assert.equal(shared.mock.callCount(),0);
+    assert.equal(upstream.mock.callCount(),0);
 });
