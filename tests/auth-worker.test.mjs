@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import worker from "../worker/auth.js";
 import {authorizeGitHub} from "../src/github/auth.js";
@@ -136,8 +137,10 @@ test("rejects provider redirects, oversized replies and invalid grants without l
 });
 
 function mockExtension(context){
+    const manifest=JSON.parse(readFileSync(new URL("../manifest.json",import.meta.url),"utf8"));
+    assert.deepEqual(manifest.host_permissions,["https://api.github.com/*",url+"/*"]);
     globalThis.chrome={
-        runtime:{getManifest:()=>({host_permissions:[url+"/*","https://api.github.com/*"]})},
+        runtime:{getManifest:()=>manifest},
         identity:{
             getRedirectURL:()=>redirectUri,
             async launchWebAuthFlow({url}){

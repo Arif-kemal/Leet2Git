@@ -331,6 +331,53 @@ async function waitFor(condition,message){
     assert.fail(message);
 }
 
+test("selecting and allowing sync publishes the first verified capture without another login or confirmation",async(context)=>{
+    const authorizationCalls=[];
+    const calls=mockGitHub(context,{...authRoutes(),...gitRoutes()},authorizationCalls);
+    const {request,capture,local,restart}=await mockWorker(context);
+    delete local[selectionKey];
+    const syncDestination=`${user.login}/${repository.name} (private)`;
+    assert.equal((await request({...selectMessage(repository.id),syncDestination})).captureApproved,true);
+    await restart();
+    assert.equal((await request("github.repositories")).captureApproved,true);
+    assert.equal((await capture()).preview.sync,undefined);
+    await waitFor(()=>calls.includes(patchRef) && !queuedEntries(local).length,"The first capture should publish automatically.");
+    assert.deepEqual(writeCalls(calls),[postTree,postCommit,patchRef]);
+    assert.deepEqual(authorizationCalls,[]);
+});
+
+test("refresh, missing repositories and stale choices never approve a saved destination",async(context)=>{
+    const calls=mockGitHub(context,authRoutes());
+    const {request,capture,local}=await mockWorker(context);
+    const syncDestination=`${user.login}/${repository.name} (private)`;
+    assert.equal((await request("github.refreshRepositories")).captureApproved,false);
+    assert.equal((await request({...selectMessage(999),syncDestination})).captureApproved,false);
+    for(const label of [syncDestination.replace("private","public"),syncDestination.replace(repository.name,"other")]){
+        const result=await request({...selectMessage(repository.id),syncDestination:label});
+        assert.match(result.message,/repository changed/i);
+    }
+    assert.equal((await capture()).preview.sync.destination.repository.id,repository.id);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("approving an existing selection respects pause and leaves new visibility unapproved",async(context)=>{
+    const routes=authRoutes();
+    const calls=mockGitHub(context,routes);
+    const {request,capture,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const syncDestination=`${user.login}/${repository.name} (private)`;
+    await request({...selectMessage(repository.id),syncDestination});
+    assert.equal((await capture()).preview.sync,undefined);
+    assert.equal(queuedEntries(local).length,1);
+    routes[repositoriesPath]=()=>Response.json({repositories:[{...repository,private:false}]});
+    assert.equal((await request("github.refreshRepositories")).captureApproved,false);
+    const next=await capture(resultUrl.replace("123456","123457"),{},43);
+    assert.equal(next.preview.sync.destination.repository.visibility,"public");
+    assert.equal(queuedEntries(local).length,1);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
 test("requires a current GitHub session before sample synchronization",async(context)=>{
     const routes={"GET /user":()=>new Response(token,{status:401})};
     const calls=mockGitHub(context,routes);
@@ -1044,6 +1091,25 @@ function liveSession({events,request,sessionData,popupSender}){
     const setting=(enabled)=>request({type:"capture.setSessionsEnabled",enabled});
     return {description,toggle,saved,send,setting};
 }
+
+test("an approved popup selection queues the first session result without opening a review",async(context)=>{
+    const authorizationCalls=[];
+    mockGitHub(context,authRoutes(),authorizationCalls);
+    const worker=await mockWorker(context);
+    const {request,local,windows}=worker;
+    const {description,toggle,send,setting}=liveSession(worker);
+    await request({...selectMessage(repository.id),syncDestination:`${user.login}/${repository.name} (private)`});
+    await request(pauseMessage(true));
+    await setting(true);
+    await toggle(42);
+    await send(42,description,{hiddenResult:true});
+    const result=await send(42,description,{panelId:"123456",hiddenDescription:true});
+    assert.equal(result.badge.count,1);
+    assert.ok(!result.badge.review);
+    assert.equal(queuedEntries(local).length,1);
+    assert.deepEqual(windows,[]);
+    assert.deepEqual(authorizationCalls,[]);
+});
 
 test("opt-in sessions share the verification and confirmation flow across views and reloads",async(context)=>{
     const calls=mockGitHub(context);

@@ -56,7 +56,8 @@
               Use an existing repository
               <select id="github-repository"></select>
             </label>
-            <button id="github-select-repository" type="button" hidden>Select repository</button>
+            <p>Verified captures will sync to the chosen repository. Anyone with access can see your code.</p>
+            <button id="github-select-repository" type="button" hidden>Select and allow sync</button>
             <button id="github-refresh-repositories" type="button">Refresh repositories</button>
             <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
             <details id="github-create-repository-options">
@@ -71,8 +72,8 @@
                   <option value="public">Public</option>
                 </select>
                 <p id="github-repository-preview"></p>
-                <p>This creates a real repository on GitHub.</p>
-                <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
+                <p>This creates a GitHub repository and allows verified captures to sync there.</p>
+                <button id="github-create-repository" type="submit" disabled>Create and allow sync</button>
               </form>
             </details>
           </div>

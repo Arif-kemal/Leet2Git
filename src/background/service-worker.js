@@ -431,11 +431,22 @@ async function updateRepositories(operation){
 
     const requestedId=operation.created?.id??selection?.repositoryId;
     const requested=requestedId===undefined?undefined:repositories.find(({id})=>id===requestedId);
-    //match the saved ID against the eligible list before displaying or updating it
+    //only approve the destination shown on the button click, never a fallback or refresh
+    const syncDestination=(selection??creation)?.syncDestination;
+    const approveSync=!!requested && syncDestination!==undefined;
+    if(approveSync){
+        const {owner,name,visibility}=requested;
+        if(!isVisibility(visibility) || syncDestination!==`${owner}/${name} (${visibility})`){
+            return {created:operation.created,message:"The repository changed. Refresh repositories and check its visibility before selecting it."};
+        }
+        if(!await isCurrentSession(session)){
+            return {created:operation.created,message:accountChanged};
+        }
+    }
     const selected=requested ?? repositories.find(({id})=>id===saved?.id);
-    if(selected && (!creation || requested) && (selected.id!==saved?.id || selected.owner!==saved.owner || selected.name!==saved.name ||
+    if(selected && (!creation || requested) && (approveSync || selected.id!==saved?.id || selected.owner!==saved.owner || selected.name!==saved.name ||
         selected.defaultBranch!==saved.defaultBranch || selected.visibility!==saved.visibility)){
-        await saveSelectedRepository(accountId,selected);
+        await saveSelectedRepository(accountId,selected,approveSync);
     }
     let message;
     if(!requested && creation){
@@ -445,6 +456,7 @@ async function updateRepositories(operation){
     }
     const result={accountId,repositories,selected,selectionUnavailable:!!saved && !selected,message};
     if(selected){
+        result.captureApproved=approveSync || await captureSyncApproved({accountId,repository:selected});
         result.readmeIndexEnabled=!!await readReadmeIndexSetting(accountId,selected.id);
         result.realStatisticsEnabled=await statistics.enabled(accountId,false).catch(()=>undefined);
     }
@@ -829,7 +841,7 @@ function runAction(action,input){
             return Promise.resolve({state:"connecting"});
         }
         const sameSelection=selection?.repositoryId===currentAction.selection?.repositoryId &&
-            selection?.accountId===currentAction.selection?.accountId;
+            selection?.accountId===currentAction.selection?.accountId && selection?.syncDestination===currentAction.selection?.syncDestination;
         if((!settingRestoration && !settingIndex && !notesAction && action===currentAction.name && sameSelection) ||
             (action==="github.status" && !currentAction.repositoryAction) ||
             (action==="github.repositories" && currentAction.name==="github.refreshRepositories")){
@@ -1086,7 +1098,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             return;
         }
         creationPending=true;
-        runAction(action,{accountId,name,visibility}).finally(()=>{
+        runAction(action,{accountId,name,visibility,syncDestination:message.syncDestination}).finally(()=>{
             creationPending=false;
         }).then(sendResponse);
         return true;
@@ -1096,7 +1108,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
             !Number.isSafeInteger(message.accountId) || message.accountId<=0){
             return;
         }
-        runAction(action,{repositoryId:message.repositoryId,accountId:message.accountId}).then(sendResponse);
+        runAction(action,{repositoryId:message.repositoryId,accountId:message.accountId,syncDestination:message.syncDestination}).then(sendResponse);
         return true;
     }
     if(action!=="github.status" && action!=="github.connect" && action!=="github.disconnect" && !repositoryActions.includes(action)){

@@ -10,11 +10,11 @@ The cat beside your GitHub name smiles when you’re connected and sleeps when t
 
 ## Getting started
 
-Leet2Git is in development. Follow the [local setup guide](docs/AUTHENTICATION.md) to load the extension and start the Node.js authentication server for GitHub.
+Leet2Git is in development. The pilot uses a Cloudflare Worker for GitHub sign-in. Only the registered extension ID can use this service. If you load your own copy, follow the [local setup guide](docs/AUTHENTICATION.md).
 
-1. Open the extension, connect GitHub, and choose a **Repository**. A private test repository is a good place to start.
+1. Connect GitHub and open **Repository**. Check the name and visibility, then click **Select and allow sync**. A private test repository is a good place to start.
 2. Open a completed practice submission and press **Alt+G** to preview it. For a series of attempts, turn on **Capture sessions** and press **Alt+G** on the problem to start. Press it again to stop.
-3. Confirm the destination before your first sync. The cat on LeetCode counts local captures. The **Sync queue** in the popup shows what is waiting for GitHub.
+3. With auto-sync on, the first verified capture goes straight to the queue. The cat on LeetCode counts local captures. The **Sync queue** in the popup shows what is waiting for GitHub.
 
 **Local statistics** lets you opt in to progress tracking. Open **Settings** for README indexing and automatic GitHub session restoration. **Developer tools** contains test actions that can write to the selected repository.
 
@@ -37,8 +37,8 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 
 ### Test synchronization in Chrome
 
-1. Start the local authentication backend, reload the unpacked extension, and connect GitHub. Select a private test repository with an initial commit and GitHub App write access. In the popup, enable local statistics and pause synchronization.
-2. Capture an **Accepted** result with a displayed submission date and time. If needed, capture **Description** in the same tab to add problem details. Check that the preview shows the repository and submission ID before the queue changes. Click **Confirm GitHub synchronization**, then capture the same result again while paused. Check that the queue and statistics each show one submission.
+1. Reload the unpacked extension and connect GitHub. Choose a private test repository with an initial commit and GitHub App write access. Click **Select and allow sync**. In the popup, enable local statistics and pause synchronization.
+2. Capture an **Accepted** result with a displayed submission date and time. If needed, capture **Description** in the same tab to add problem details. Check that it enters the queue without a second prompt. Capture the same result again while paused. Check that the queue and statistics each show one submission.
 3. Click **Resume sync**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
 
 We remember the GitHub account, repository and visibility you approved. If visibility changes, use **Refresh repositories** and check the destination. The queue keeps your code. Each blocked upload needs its own approval. Older entries without visibility need the same review. Approving a queued upload does not turn on automatic sync for the new visibility.
@@ -58,7 +58,7 @@ The cat changes expression when its state changes. The counter gives a small bou
 
 ### Experimental capture sessions (Phase 4.5)
 
-Enable **Capture sessions** in the extension popup to switch **Alt+G** from manual preview to session control. Press it on a practice problem to start, and press it again to stop. The badge shows whether capture is active and how many distinct attempts are saved. Open the badge for the attempt list, **Capture details**, or **Review GitHub destination**. The first synchronization still requires confirmation in that preview.
+Enable **Capture sessions** in the extension popup to switch **Alt+G** from manual preview to session control. Press it on a practice problem to start, and press it again to stop. The badge shows whether capture is active and how many distinct attempts are saved. Open the badge for the attempt list, **Capture details**, or **Review GitHub destination**. If you selected a repository in an older version without approving sync, you can approve it here or in the popup.
 
 Start on **Description** and leave the session active while you submit. Leet2Git watches for completed results, including failed attempts. You can also start on a completed result or open an older attempt. If problem details are missing, open **Description** once in the same tab. Expand folded submitted code if needed.
 
@@ -68,7 +68,7 @@ Two submissions can have the same code and displayed minute. We track each verif
 
 If **Automatically restore GitHub session** is enabled, starting capture with **Alt+G** can try to reconnect silently. Connect GitHub and select your repository before submitting. Captures without an original destination stay local even after you reconnect.
 
-To test the full session workflow, connect GitHub, select a private test repository, enable local statistics, and pause synchronization. Enable the experiment and start on **Description** with **Alt+G**. Open an existing accepted result, or submit and wait for the visible completed result. Open the badge and confirm the destination. Revisit that ID and reload its page to check that it still counts once. Capture a later failure in the same language, then resume sync. Verify that GitHub still has the accepted code, the metadata shows the later failure, and real statistics show two submissions. Press **Alt+G** to stop and open a different result to check that the count stays fixed. Disable the setting to return to manual capture.
+To test the full session workflow, connect GitHub, select a private test repository, enable local statistics, and pause synchronization. Enable the experiment and start on **Description** with **Alt+G**. Open an existing accepted result, or submit and wait for the visible completed result. Check that the attempt appears in the queue without another click. Revisit that ID and reload its page to check that it still counts once. Capture a later failure in the same language, then resume sync. Verify that GitHub still has the accepted code, the metadata shows the later failure, and real statistics show two submissions. Press **Alt+G** to stop and open a different result to check that the count stays fixed. Disable the setting to return to manual capture.
 
 ### Local capture session prototype
 

@@ -322,7 +322,7 @@ test("refreshes cached access after creation and selects verified repository met
     });
     const {request,local}=await mockWorker(context);
     await request(selection(publicRepository.id));
-    const pending=request(creation());
+    const pending=request({...creation(),syncDestination:"test-user/Leet2Git (private)"});
     await started.promise;
     assert.equal(local["githubRepository:42"].id,publicRepository.id);
     reply.resolve(repositories(publicRepository,{...createdRepository,default_branch:"verified-branch"}));
@@ -330,6 +330,7 @@ test("refreshes cached access after creation and selects verified repository met
     assert.equal(result.accountId,user.id);
     assert.deepEqual(result.created,createdMetadata);
     assert.deepEqual(result.selected,{...createdMetadata,defaultBranch:"verified-branch"});
+    assert.equal(result.captureApproved,true);
     assert.deepEqual(local["githubRepository:42"],{
         accountId:user.id,id:createdRepository.id,owner:user.login,name:createdRepository.name,defaultBranch:"verified-branch",visibility:"private"
     });

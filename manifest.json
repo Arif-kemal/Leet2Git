@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "minimum_chrome_version": "116",
   "permissions": ["identity", "storage", "alarms", "activeTab", "scripting"],
-  "host_permissions": ["https://api.github.com/*", "http://127.0.0.1/*"],
+  "host_permissions": ["https://api.github.com/*", "https://leet2git-auth.thequ07.workers.dev/*"],
   "action": {
     "default_popup": "src/popup/popup.html"
   },

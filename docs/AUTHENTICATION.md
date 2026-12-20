@@ -1,4 +1,10 @@
-# Local GitHub authentication
+# GitHub authentication
+
+The pilot uses the hosted [Cloudflare Worker](#test-the-cloudflare-worker) with one registered extension ID. You can sign in with that installation without running a local server.
+
+## Local development
+
+For your own unpacked copy, replace `https://leet2git-auth.thequ07.workers.dev/*` with `http://127.0.0.1/*` in `manifest.json`. Keep the GitHub API permission and reload the extension. Keep this change local.
 
 Use Chrome 116 or later and Node.js 24 or later. The backend listens on `127.0.0.1:43127` and uses the Client ID and Client Secret for the Leet2Git Sync GitHub App.
 
@@ -70,17 +76,17 @@ The project owner previously observed successful silent authorization with an ex
 ## Test repository selection in Chrome
 
 1. Reload the unpacked extension and connect GitHub. In the development App installation settings, limit Leet2Git Sync to `Arif-kemal/Leet2Git-Test` for the manual test and confirm the installation has Contents read and write access.
-2. In the popup, choose **Refresh repositories**. Confirm `Arif-kemal/Leet2Git-Test` appears with the `private` label. Choose it and click **Select repository**.
+2. In the popup, choose **Refresh repositories**. Confirm `Arif-kemal/Leet2Git-Test` appears with the `private` label. Choose it and click **Select and allow sync**.
 3. Close and reopen the popup. Confirm the selected repository is restored. Disconnect locally, connect the same account again, and confirm the selection is still available.
 4. To test access changes, use the development installation settings to remove access to the test repository or suspend the test installation. Refresh the popup and confirm it reports that the selection is unavailable. Restore the development installation settings after testing. [GitHub App installation settings](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)
 
-Selections are saved by GitHub account ID. Future operations that use a saved selection must refresh eligibility and match the repository ID for the current account before proceeding.
+Selecting or creating a repository in the popup approves sync for the displayed account, repository and visibility. Refreshing the list never grants approval. Future operations that use a saved selection must refresh eligibility and match the repository ID for the current account before proceeding.
 
 ## Test managed sample submissions in Chrome
 
 1. Start the local authentication backend and use **Reload** in `chrome://extensions` for the unpacked extension. Open the popup and connect GitHub.
 2. Confirm that the development App installation has Contents read and write access to `Arif-kemal/Leet2Git-Creation-Test`. The repository needs an initial commit and an unprotected default branch. Start with `Easy/0009-palindrome-number/` absent to see every transition.
-3. Click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select repository**. The **Developer tools** section shows the destination and the **Sample submission** selector.
+3. Click **Refresh repositories**, choose `Arif-kemal/Leet2Git-Creation-Test`, and click **Select and allow sync**. The **Developer tools** section shows the destination and the **Sample submission** selector.
 4. Leave README indexing disabled for this walkthrough. Select each sample in the order below and click **Sync sample solution** after each selection. After every successful sync, use **View commit on GitHub** to inspect the changed files. Each update is one commit. Samples 7 and 8 display **Nothing to update** and leave the branch history unchanged.
 
 | Sample | Expected result |
@@ -193,9 +199,11 @@ The `http://127.0.0.1/*` manifest permission is for local development. The backe
 
 A production release needs a production token exchange design, secure refresh-token rotation and restart recovery, and server-side revocation. Replace the development loopback permission for that release.
 
-## Test the Cloudflare Worker separately
+## Test the Cloudflare Worker
 
-The checked-in manifest still uses the local server. The Worker only handles login. Code, notes and repository requests go directly from the extension to GitHub.
+A successful hosted sign-in normally sends two POST requests to the Worker, one to `/github/start` and one to `/github/exchange`. Silent sign-in uses the same flow. With a valid session, syncing sends no requests to the Worker. Code, notes and repository requests go directly from the extension to GitHub.
+
+To check actual traffic, open **Workers & Pages** in Cloudflare, select **leet2git-auth**, then open **Metrics**. Check **Invocations** for the time range you want. This includes traffic from other clients and failed requests.
 
 Run the mocked tests and check the bundle from the project root. The dry run does not publish the Worker.
 
@@ -211,7 +219,7 @@ npx wrangler@4 deploy --dry-run --config worker/wrangler.jsonc
 - Deploy with the supplied Wrangler config to include both rate limiters. Each endpoint allows roughly 12 requests per 10 seconds from a single network address and 60 per minute across a Cloudflare location. A shared network can affect several users. The Worker sends a keyed identifier that changes every five minutes to the burst limiter. Requests without an address share a fallback bucket. Missing bindings or credentials disable login.
 - These limits protect the login service and GitHub. Requests that reach the Worker can still consume the daily quota. Keep the free plan for the pilot. A login outage leaves existing sessions usable until their tokens expire.
 - Use **Only select repositories** for the test installation. Review the GitHub App permissions before release. The sign-in flow uses PKCE and does not require Device Flow. Disable Device Flow in the GitHub App settings if no other client needs it.
-- Only after deploying and checking the Worker, replace `http://127.0.0.1/*` with `https://leet2git-auth.thequ07.workers.dev/*` in the unpacked manifest. Keep the GitHub API permission. Reload the same extension from the same folder so its ID stays the same.
+- For the pilot, use the checked-in manifest. For your own Worker, set the same exact HTTPS host in the manifest and in `src/github/auth.js`. Keep the GitHub API permission. Reload the same extension from the same folder so its ID stays the same.
 - Stop the local server and test a fresh sign-in with sync paused. Confirm the expected GitHub account. A cached session alone does not test the Worker. Restore the loopback permission and reload to switch back.
 
 ### How a sign-in works

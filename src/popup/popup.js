@@ -94,6 +94,7 @@ let latestQueueRequest=0;
 let connectedUsername;
 let repositoryAccountId;
 let activeRepositoryId;
+let captureApproved=false;
 let loadingRepositories=false;
 let creatingRepository=false;
 let readmeIndexEnabled=false;
@@ -120,6 +121,7 @@ function resetRepositoryOptions(){
     showAutomaticSyncState(false);
     queueEntries.replaceChildren();
     activeRepositoryId=undefined;
+    captureApproved=false;
     sampleRepository=undefined;
     readmeIndexSection.hidden=true;
     readmeIndexStatus.textContent="";
@@ -141,7 +143,7 @@ function resetRepositoryOptions(){
 }
 
 function updateSelectRepositoryButton(){
-    selectRepositoryButton.disabled=repositorySelect.disabled || Number(repositorySelect.value)===activeRepositoryId;
+    selectRepositoryButton.disabled=repositorySelect.disabled || (captureApproved && Number(repositorySelect.value)===activeRepositoryId);
 }
 
 function updateRepositoryControls(busy){
@@ -565,7 +567,7 @@ async function toggleStatisticsView(){
     }
 }
 
-function showRepositoryOptions({repositories,selected,selectionUnavailable,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled,
+function showRepositoryOptions({repositories,selected,selectionUnavailable,captureApproved:approved,readmeIndexEnabled:enabled,sampleSyncOptions,learningNotesEnabled,
     realStatisticsEnabled,statisticsEnabled:sampleStatisticsEnabled}){
     resetRepositoryOptions();
     if(selected){
@@ -605,6 +607,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
     }
 
     activeRepositoryId=selected?.id;
+    captureApproved=approved===true;
     const options=document.createDocumentFragment();
     for(const {id,owner,name,visibility} of repositories){
         const option=document.createElement("option");
@@ -804,6 +807,7 @@ repositorySelect.addEventListener("change",updateSelectRepositoryButton);
 selectRepositoryButton.addEventListener("click",()=>updateRepositories({
     type:"github.selectRepository",
     repositoryId:Number(repositorySelect.value),
+    syncDestination:repositorySelect.selectedOptions[0].textContent,
     accountId:repositoryAccountId
 }));
 repositoryName.addEventListener("input",updateRepositoryPreview);
@@ -832,6 +836,7 @@ createRepositoryForm.addEventListener("submit",(event)=>{
             type:"github.createRepository",
             name:repositoryName.value,
             visibility:repositoryVisibility.value,
+            syncDestination:`${connectedUsername}/${repositoryName.value} (${repositoryVisibility.value})`,
             accountId:repositoryAccountId
         });
     }
