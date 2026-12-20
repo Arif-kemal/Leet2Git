@@ -8,7 +8,7 @@ async function updateCaptureSessions(request){
     const result=await chrome.runtime.sendMessage(request).catch(()=>undefined);
     if(typeof result?.enabled==="boolean"){
         captureSessions.checked=result.enabled;
-        captureSessionsStatus.textContent=result.enabled?"Press Alt+G on a LeetCode problem to start or stop capture.":"";
+        captureSessionsStatus.textContent=result.enabled?"Start or stop on this problem.":"Preview one submission.";
     }else{
         captureSessions.checked=request.enabled===false;
         captureSessionsStatus.textContent=result?.message??"Leet2Git could not load the capture setting.";
@@ -19,6 +19,9 @@ async function updateCaptureSessions(request){
 captureSessions.addEventListener("change",()=>updateCaptureSessions({type:"capture.setSessionsEnabled",enabled:captureSessions.checked}));
 void updateCaptureSessions("capture.sessionsEnabled");
 
+const destination=document.getElementById("destination");
+const settings=document.getElementById("settings");
+const developerTools=document.getElementById("developer-tools");
 const githubStatus=document.getElementById("github-status");
 const githubError=document.getElementById("github-error");
 const connectButton=document.getElementById("github-connect");
@@ -121,6 +124,7 @@ function resetRepositoryOptions(){
     readmeIndexSection.hidden=true;
     readmeIndexStatus.textContent="";
     sampleSyncSection.hidden=true;
+    developerTools.hidden=silentAuthOptions.hidden;
     showLearningNotesSetting(false);
     sampleNotesStatus.textContent="";
     statisticsOptions.hidden=true;
@@ -262,8 +266,10 @@ function queueResultMessage(result){
 
 function showAutomaticSyncState(paused){
     automaticPaused=paused;
-    automaticSyncStatus.textContent=paused?"Automatic synchronization is paused.":"Automatic synchronization is on.";
-    pauseSyncButton.textContent=paused?"Resume synchronization":"Pause synchronization";
+    automaticSyncStatus.hidden=!queueCanControl;
+    automaticSyncStatus.dataset.paused=String(paused);
+    automaticSyncStatus.textContent=paused?"Auto-sync paused":"Auto-sync on";
+    pauseSyncButton.textContent=paused?"Resume sync":"Pause sync";
     sampleSyncButton.textContent=paused?"Queue sample solution":"Sync sample solution";
 }
 
@@ -559,7 +565,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
     realStatisticsEnabled,statisticsEnabled:sampleStatisticsEnabled}){
     resetRepositoryOptions();
     if(selected){
-        selectedRepository.textContent=`Selected ${selected.owner}/${selected.name}`;
+        selectedRepository.textContent=`${selected.owner}/${selected.name}`;
         selectedRepositoryNotice.hidden=false;
         showReadmeIndexSetting(enabled===true);
         readmeIndexSection.hidden=false;
@@ -587,6 +593,7 @@ function showRepositoryOptions({repositories,selected,selectionUnavailable,readm
         showSampleResult("Ready to sync");
         showLearningNotesSetting(learningNotesEnabled===true);
         sampleSyncSection.hidden=false;
+        developerTools.hidden=false;
     }
     if(repositories.length===0){
         repositoryAccessHint.hidden=false;
@@ -644,6 +651,7 @@ async function updateRepositories(message){
         }
         if(result?.repositories){
             showRepositoryOptions(result);
+            destination.open=!result.selected || (refreshing && destination.open);
             if(refreshing && refreshBeforeCreate){
                 refreshBeforeCreate=false;
                 clearCreationNotice();
@@ -672,13 +680,15 @@ function showConnection({state,username,message,canDisconnect,canReconnect,resto
     const connected=state==="connected";
     const connecting=state==="connecting";
     const retryStatus=canDisconnect && !canReconnect;
+    githubStatus.dataset.connected=String(connected);
     if(connected){
-        githubStatus.textContent=`GitHub connected as ${username}`;
+        githubStatus.textContent=`GitHub · ${username}`;
     }else if(connecting){
         githubStatus.textContent="Connecting to GitHub…";
     }else{
         githubStatus.textContent=retryStatus?"GitHub session saved locally":"GitHub not connected";
     }
+    githubStatus.title=connected?`Connected to GitHub as ${username}`:"";
     githubError.textContent=message??"";
     githubError.hidden=!message;
     connectAction=retryStatus?"github.status":"github.connect";
@@ -686,6 +696,7 @@ function showConnection({state,username,message,canDisconnect,canReconnect,resto
     connectButton.hidden=connected;
     connectButton.disabled=connecting;
     disconnectButton.hidden=!connected && !canDisconnect;
+    settings.hidden=disconnectButton.hidden;
     disconnectButton.disabled=false;
     restorationSetting.hidden=!connected || typeof restorationEnabled!=="boolean";
     restorationCheckbox.checked=restorationEnabled===true;
@@ -779,6 +790,7 @@ silentAuthForm.addEventListener("submit",async(event)=>{
 });
 chrome.management?.getSelf().then(({installType})=>{
     silentAuthOptions.hidden=installType!=="development";
+    developerTools.hidden=silentAuthOptions.hidden && sampleSyncSection.hidden;
 }).catch(()=>{});
 
 connectButton.addEventListener("click",()=>updateConnection(connectAction));
@@ -827,7 +839,10 @@ chrome.runtime.onMessage.addListener((message,sender)=>{
     if(message==="github.queueChanged"){
         updateQueue();
     }else if(message==="github.restoringSession" && checkingConnection){
+        githubStatus.dataset.connected="false";
+        githubStatus.title="";
         githubStatus.textContent="Restoring GitHub session…";
+        settings.hidden=false;
         disconnectButton.hidden=false;
         disconnectButton.disabled=false;
     }else if(message==="github.statusChanged"){

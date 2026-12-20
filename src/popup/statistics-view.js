@@ -61,7 +61,7 @@ export function renderStatistics(container,{summary,daily,weekly}){
     }
     container.append(totals);
     if(!submissions){
-        container.append(element("p","No sample submissions recorded yet."));
+        container.append(element("p","No submissions recorded yet."));
         return;
     }
     const groups=Object.entries(difficulties).map(([name,{attemptedProblems,solvedProblems,submissions}])=>

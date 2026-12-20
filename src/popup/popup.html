@@ -8,114 +8,176 @@
   </head>
   <body>
     <main>
-      <h1>Leet2Git</h1>
-      <label>
-        <input id="capture-sessions" type="checkbox" aria-describedby="capture-sessions-status" disabled>
-        Experimental LeetCode capture sessions
-      </label>
-      <p id="capture-sessions-status" role="status"></p>
-      <p id="github-status" role="status">Checking GitHub connection…</p>
-      <p id="github-error" role="alert" hidden></p>
-      <button id="github-connect" type="button" disabled>Connect GitHub</button>
-      <div id="github-session-restoration" hidden>
+      <header>
+        <h1>
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="10" fill="#7053da"/>
+            <path d="M10 8v16m0-6c0-6 12 1 12-7" stroke="white" stroke-width="2.5" fill="none"/>
+            <circle cx="10" cy="8" r="3" fill="white"/>
+            <circle cx="10" cy="24" r="3" fill="white"/>
+            <circle cx="22" cy="9" r="3.7" fill="#95efcf"/>
+          </svg>
+          <span>Leet<b>2</b>Git</span>
+        </h1>
+        <div class="account">
+          <p id="github-status" role="status">Checking GitHub…</p>
+          <svg class="account-cat" viewBox="0 0 64 64" aria-hidden="true" stroke="#282332" stroke-linecap="round" stroke-linejoin="round" stroke-width="4">
+            <path fill="currentColor" d="M6 30Q4 19 8 9Q10 4 24 15Q32 13 40 15Q54 4 56 9Q60 19 58 30C69 55 47 59 32 59C17 59 -5 55 6 30Z"/>
+            <path fill="#ffacac" stroke="none" d="M10 23L12 13 20 19Q14 20 10 23M54 23L52 13 44 19Q50 20 54 23"/>
+            <path class="sleep" d="M12 33q6 7 12 0m16 0q6 7 12 0" fill="none"/>
+            <path class="awake" d="M12 36q6-10 12 0m16 0q6-10 12 0" fill="none"/>
+            <path d="M25 43q3 6 7 0q4 6 7 0" fill="none"/>
+          </svg>
+        </div>
+      </header>
+      <section class="capture">
+        <img src="capture.webp" alt="There are people who support me!" width="371" height="240">
         <label>
-          <input id="github-restore-session" type="checkbox" aria-describedby="github-restore-session-status">
-          Automatically restore GitHub session
+          <span class="eyebrow">Experimental</span>
+          <span class="line">Capture sessions
+            <input id="capture-sessions" type="checkbox" role="switch" aria-describedby="capture-shortcut capture-sessions-status" disabled>
+          </span>
         </label>
-        <p id="github-restore-session-status" role="status" hidden></p>
-      </div>
-      <section id="github-repositories" aria-label="GitHub repositories" hidden>
-        <p id="github-selected-repository"></p>
+        <div class="line shortcut">
+          <span id="capture-shortcut"><kbd>Alt</kbd> + <kbd>G</kbd></span>
+          <p id="capture-sessions-status" role="status"></p>
+        </div>
+      </section>
+      <p id="github-error" role="alert" hidden></p>
+      <button id="github-connect" class="primary" type="button" disabled>Connect GitHub</button>
+      <section id="github-repositories" class="card" aria-label="GitHub repositories" hidden>
+        <details id="destination">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 7h6M9 10h4"/></svg>
+            <span><small>Repository</small><strong id="github-selected-repository"></strong></span>
+          </summary>
+          <div class="content">
+            <label id="github-repository-picker" hidden>
+              Use an existing repository
+              <select id="github-repository"></select>
+            </label>
+            <button id="github-select-repository" type="button" hidden>Select repository</button>
+            <button id="github-refresh-repositories" type="button">Refresh repositories</button>
+            <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
+            <details id="github-create-repository-options">
+              <summary>Create a new repository</summary>
+              <form id="github-create-repository-form">
+                <p id="github-selected-repository-notice" hidden>You already have a selected repository. You can keep using it or create a new one.</p>
+                <label for="github-repository-name">Repository name</label>
+                <input id="github-repository-name" type="text" value="Leet2Git" maxlength="100" required autocomplete="off" spellcheck="false">
+                <label for="github-repository-visibility">Visibility</label>
+                <select id="github-repository-visibility">
+                  <option value="private">Private</option>
+                  <option value="public">Public</option>
+                </select>
+                <p id="github-repository-preview"></p>
+                <p>This creates a real repository on GitHub.</p>
+                <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
+              </form>
+            </details>
+          </div>
+        </details>
         <div role="status">
           <p id="github-repository-status"></p>
           <p id="github-repository-access-hint" hidden>Grant Leet2Git access to a repository you can write to, then refresh.</p>
         </div>
-        <label id="github-repository-picker" hidden>
-          Use an existing repository
-          <select id="github-repository"></select>
-        </label>
-        <button id="github-select-repository" type="button" hidden>Select repository</button>
-        <button id="github-refresh-repositories" type="button">Refresh repositories</button>
-        <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
-        <details id="github-create-repository-options">
-          <summary>Create a new repository</summary>
-          <form id="github-create-repository-form">
-            <p id="github-selected-repository-notice" hidden>You already have a selected repository. You can keep using it or create a new one.</p>
-            <label for="github-repository-name">Repository name</label>
-            <input id="github-repository-name" type="text" value="Leet2Git" maxlength="100" required autocomplete="off" spellcheck="false">
-            <label for="github-repository-visibility">Visibility</label>
-            <select id="github-repository-visibility">
-              <option value="private">Private</option>
-              <option value="public">Public</option>
-            </select>
-            <p id="github-repository-preview"></p>
-            <p>This creates a real repository on GitHub.</p>
-            <button id="github-create-repository" type="submit" disabled>Create and select repository</button>
-          </form>
-        </details>
-        <section id="github-readme-index" aria-label="README indexing" hidden>
-          <p id="github-readme-index-description">Enabling indexing lets Leet2Git add a marked solution index to the root README. Your text outside the index stays intact.</p>
-          <button id="github-toggle-readme-index" type="button" aria-describedby="github-readme-index-description" disabled>Enable README indexing</button>
-          <p id="github-readme-index-status" role="status"></p>
-        </section>
-        <section id="github-sample-sync" aria-labelledby="github-sample-heading" hidden>
-          <h2 id="github-sample-heading">Development only</h2>
-          <p id="github-sample-destination"></p>
-          <label for="github-sample-submission">Sample submission (1–8 use Palindrome Number)</label>
-          <select id="github-sample-submission" disabled></select>
-          <div role="status">
-            <p id="github-sample-status"></p>
-            <a id="github-sample-commit" target="_blank" rel="noopener noreferrer" hidden>View commit on GitHub</a>
-          </div>
-          <button id="github-sync-sample" type="button" aria-describedby="github-sample-destination" disabled>Sync sample solution</button>
-          <button id="github-toggle-learning-notes" type="button" disabled>Enable learning notes</button>
-          <button id="github-open-sample-notes" type="button" hidden disabled>Open problem notes on GitHub</button>
-          <p id="github-sample-notes-status" role="status"></p>
-        </section>
-        <section id="statistics-options" aria-label="Local statistics" hidden>
-          <label id="statistics-source-option" hidden>Statistics source
-            <select id="statistics-source">
-              <option value="submission">Real submissions</option>
-              <option value="sample">Development samples</option>
-            </select>
-          </label>
-          <button id="toggle-local-statistics" type="button" disabled>Enable local statistics</button>
-          <button id="open-local-statistics" type="button" aria-expanded="false" aria-controls="local-statistics" disabled>View local statistics</button>
-          <p id="statistics-setting-status" role="status"></p>
-          <section id="local-statistics" aria-labelledby="statistics-heading" hidden>
-            <h2 id="statistics-heading">Local statistics</h2>
-            <p id="statistics-description"></p>
-            <p id="statistics-collection"></p>
-            <p id="statistics-status" role="status"></p>
-            <div id="statistics-results"></div>
-          </section>
-        </section>
-      </section>
-      <section id="github-sync-queue" aria-labelledby="github-queue-heading" hidden>
-        <h2 id="github-queue-heading">Synchronization queue</h2>
-        <p id="github-queue-status" role="status"></p>
-        <div id="github-queue-controls" hidden>
-          <p id="github-automatic-sync-status" role="status"></p>
-          <button id="github-toggle-sync-pause" type="button" disabled>Pause synchronization</button>
-          <button id="github-sync-now" type="button" disabled>Sync now</button>
-        </div>
-        <p id="github-queue-notice" role="status" hidden></p>
-        <ul id="github-queue-entries" hidden></ul>
       </section>
       <div role="status">
         <p id="github-repository-creation-status"></p>
         <a id="github-created-repository" target="_blank" rel="noopener noreferrer" hidden></a>
       </div>
-      <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
-      <details id="github-silent-auth" hidden>
-        <summary>Silent authorization test (development)</summary>
-        <form id="github-silent-auth-form">
-          <label for="github-silent-auth-account">Expected GitHub user ID</label>
-          <input id="github-silent-auth-account" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" required autocomplete="off">
-          <button id="github-silent-auth-run" type="submit">Test silent authorization</button>
-          <p id="github-silent-auth-status" role="status"></p>
-        </form>
-      </details>
+      <section id="github-sync-queue" class="card" aria-labelledby="github-queue-heading" hidden>
+        <div class="line">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 8A8.5 8.5 0 0 0 4 9m16-6v5h-5M4.5 16A8.5 8.5 0 0 0 20 15M4 21v-5h5"/></svg>
+          <h2 id="github-queue-heading">Sync queue</h2>
+          <p id="github-automatic-sync-status" role="status" hidden></p>
+        </div>
+        <p id="github-queue-status" role="status"></p>
+        <ul id="github-queue-entries" hidden></ul>
+        <div id="github-queue-controls" class="actions" hidden>
+          <button id="github-toggle-sync-pause" type="button" disabled>Pause sync</button>
+          <button id="github-sync-now" class="primary" type="button" disabled>Sync now</button>
+        </div>
+        <p id="github-queue-notice" role="status" hidden></p>
+      </section>
+      <div class="card tools">
+        <details id="statistics-options" hidden>
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-6m7 6V4m7 16V9"/></svg>
+            Local statistics
+          </summary>
+          <div class="content">
+            <label id="statistics-source-option" hidden>Statistics source
+              <select id="statistics-source">
+                <option value="submission">Real submissions</option>
+                <option value="sample">Development samples</option>
+              </select>
+            </label>
+            <button id="toggle-local-statistics" type="button" disabled>Enable local statistics</button>
+            <button id="open-local-statistics" type="button" aria-expanded="false" aria-controls="local-statistics" disabled>View local statistics</button>
+            <p id="statistics-setting-status" role="status"></p>
+            <section id="local-statistics" aria-labelledby="statistics-heading" hidden>
+              <h2 id="statistics-heading">Local statistics</h2>
+              <p id="statistics-description"></p>
+              <p id="statistics-collection"></p>
+              <p id="statistics-status" role="status"></p>
+              <div id="statistics-results"></div>
+            </section>
+          </div>
+        </details>
+        <details id="settings" hidden>
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>
+            Settings
+          </summary>
+          <div class="content">
+            <div id="github-session-restoration" hidden>
+              <label>
+                <input id="github-restore-session" type="checkbox" aria-describedby="github-restore-session-status">
+                Automatically restore GitHub session
+              </label>
+              <p id="github-restore-session-status" role="status" hidden></p>
+            </div>
+            <section id="github-readme-index" aria-label="README indexing" hidden>
+              <p id="github-readme-index-description">Enabling indexing lets Leet2Git add a marked solution index to the root README. Your text outside the index stays intact.</p>
+              <button id="github-toggle-readme-index" type="button" aria-describedby="github-readme-index-description" disabled>Enable README indexing</button>
+              <p id="github-readme-index-status" role="status"></p>
+            </section>
+            <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
+          </div>
+        </details>
+        <details id="developer-tools" hidden>
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+            Developer tools
+          </summary>
+          <div class="content">
+            <section id="github-sample-sync" aria-labelledby="github-sample-heading" hidden>
+              <h2 id="github-sample-heading">Sample submissions</h2>
+              <p id="github-sample-destination"></p>
+              <label for="github-sample-submission">Sample submission (1–8 use Palindrome Number)</label>
+              <select id="github-sample-submission" disabled></select>
+              <div role="status">
+                <p id="github-sample-status"></p>
+                <a id="github-sample-commit" target="_blank" rel="noopener noreferrer" hidden>View commit on GitHub</a>
+              </div>
+              <button id="github-sync-sample" type="button" aria-describedby="github-sample-destination" disabled>Sync sample solution</button>
+              <button id="github-toggle-learning-notes" type="button" disabled>Enable learning notes</button>
+              <button id="github-open-sample-notes" type="button" hidden disabled>Open problem notes on GitHub</button>
+              <p id="github-sample-notes-status" role="status"></p>
+            </section>
+            <details id="github-silent-auth" hidden>
+              <summary>Silent authorization test</summary>
+              <form id="github-silent-auth-form">
+                <label for="github-silent-auth-account">Expected GitHub user ID</label>
+                <input id="github-silent-auth-account" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" required autocomplete="off">
+                <button id="github-silent-auth-run" type="submit">Test silent authorization</button>
+                <p id="github-silent-auth-status" role="status"></p>
+              </form>
+            </details>
+          </div>
+        </details>
+      </div>
     </main>
   </body>
 </html>

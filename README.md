@@ -1,14 +1,24 @@
 # Leet2Git
 
-Leet2Git is a free, open-source, ad-free browser extension project for syncing LeetCode submissions to GitHub. It aims to help developers organize their solutions, learn from unsuccessful attempts, and track their progress.
+Save your LeetCode practice submissions to GitHub and keep track of what you learned along the way. Leet2Git is a free, open-source Chrome extension with no ads.
 
-## Development status
+![Leet2Git popup in light and dark themes. Auto-sync is on in the light view and paused in the dark view.](docs/images/popup.png)
 
-The Manifest V3 extension uses a local Node.js backend for GitHub authentication during development. It can synchronize verified manual LeetCode captures and collect opt-in statistics in the browser. The development popup also has sample synchronization and learning notes.
+*Preview with sample data. The popup follows your system theme.*
 
-See the [local GitHub authentication setup](docs/AUTHENTICATION.md) for startup and Chrome testing instructions.
+The cat beside your GitHub name smiles when you’re connected and sleeps when the extension has no confirmed GitHub connection.
 
-See the [development roadmap](docs/ROADMAP.md) for future synchronization work.
+## Getting started
+
+Leet2Git is in development. Follow the [local setup guide](docs/AUTHENTICATION.md) to load the extension and start the Node.js authentication server for GitHub.
+
+1. Open the extension, connect GitHub, and choose a **Repository**. A private test repository is a good place to start.
+2. Open a completed practice submission and press **Alt+G** to preview it. For a series of attempts, turn on **Capture sessions** and press **Alt+G** on the problem to start. Press it again to stop.
+3. Confirm the destination before your first sync. The cat on LeetCode counts local captures. The **Sync queue** in the popup shows what is waiting for GitHub.
+
+**Local statistics** lets you opt in to progress tracking. Open **Settings** for README indexing and automatic GitHub session restoration. **Developer tools** contains test actions that can write to the selected repository.
+
+See the [roadmap](docs/ROADMAP.md) for planned work.
 
 ## Manual submission capture and synchronization
 
@@ -29,7 +39,7 @@ Press **Alt+G** on `/problems/<slug>/description/` to check what the page keeps 
 
 1. Start the local authentication backend, reload the unpacked extension, and connect GitHub. Select a private test repository with an initial commit and GitHub App write access. In the popup, enable local statistics and pause synchronization.
 2. Capture an **Accepted** result with a displayed submission date and time. If needed, capture **Description** in the same tab to add problem details. Check that the preview shows the repository and submission ID before the queue changes. Click **Confirm GitHub synchronization**, then capture the same result again while paused. Check that the queue and statistics each show one submission.
-3. Click **Resume synchronization**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
+3. Click **Resume sync**. Check that GitHub contains the submitted code, the problem README, and `.leet2git.json`. Capture a later **Wrong Answer** with a different ID in the same language. The previously approved repository queues it automatically. Check that the GitHub metadata shows the latest failure, the solution file still contains the accepted code, and local statistics show two submissions for one solved problem.
 
 Approval is remembered for the GitHub account and repository shown in the preview. The queue keeps its original destination and can retry after a network failure. Development samples have their own opt-in setting and statistics view.
 
@@ -44,7 +54,7 @@ The cat changes expression when its state changes. The counter gives a small bou
 
 ### Experimental capture sessions (Phase 4.5)
 
-Enable **Experimental LeetCode capture sessions** in the extension popup to switch **Alt+G** from manual preview to session control. Press it on a practice problem to start, and press it again to stop. The badge shows whether capture is active and how many distinct attempts are saved. Open the badge for the attempt list, **Capture details**, or **Review GitHub destination**. The first synchronization still requires confirmation in that preview.
+Enable **Capture sessions** in the extension popup to switch **Alt+G** from manual preview to session control. Press it on a practice problem to start, and press it again to stop. The badge shows whether capture is active and how many distinct attempts are saved. Open the badge for the attempt list, **Capture details**, or **Review GitHub destination**. The first synchronization still requires confirmation in that preview.
 
 Start on **Description** and leave the session active while you submit. Leet2Git watches for completed results, including failed attempts. You can also start on a completed result or open an older attempt. If problem details are missing, open **Description** once in the same tab. Expand folded submitted code if needed.
 
