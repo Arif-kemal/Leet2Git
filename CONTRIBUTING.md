@@ -24,3 +24,5 @@ node --test tests/*.test.mjs
 ```
 
 Open a pull request against `Arif-kemal/Leet2Git` on `main`. Tell us what changed and how you tested it. Use sample data in reports and screenshots. Keep tokens, cookies, and private code out of issues and pull requests.
+
+GitHub Actions runs the same tests on pull requests to `main` and on pushes to `main`. If a test fails, open the **Checks** tab on your pull request and expand **Run tests** to see what happened.
