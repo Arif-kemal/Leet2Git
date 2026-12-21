@@ -1,6 +1,6 @@
 # Contributing to Leet2Git
 
-Welcome! A clearer message, a small test, or a bug report can make someone's first sync easier.
+Welcome! A clearer message, a small test, or a bug report can make someone's first sync easier. Our [Code of Conduct](CODE_OF_CONDUCT.md) explains how we work together.
 
 ## Try a capture locally
 
