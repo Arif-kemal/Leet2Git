@@ -15,7 +15,7 @@ You can try this with the bundled samples without signing in, running a server, 
 
 For security concerns, including code sent to the wrong repository, [report the problem privately](SECURITY.md).
 
-- For other bugs, [open an issue](https://github.com/Arif-kemal/Leet2Git/issues/new) with the steps, what you expected, and what happened. For bigger ideas, let's discuss the approach first.
+- [Report a bug or suggest a feature](https://github.com/Arif-kemal/Leet2Git/issues/new/choose). For questions or bigger ideas, let's talk in [Discussions](https://github.com/Arif-kemal/Leet2Git/discussions).
 - Fork the repository, clone your fork, and make one focused change. Use the existing style and add a test if you change behavior.
 - From the project root, run the tests with Node.js 24 or later. They use mocked network requests and need no credentials.
 

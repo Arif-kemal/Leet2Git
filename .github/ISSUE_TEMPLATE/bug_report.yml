@@ -1,0 +1,32 @@
+name: Report a bug
+description: Tell us what went wrong and how we can reproduce it.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report will be public.** If code went to the wrong repository or private data was exposed, [report it privately](https://github.com/Arif-kemal/Leet2Git/security/advisories/new).
+        Leave out tokens, cookies, sign-in links, and private code. Check screenshots for personal details.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: |
+        1. Turn on Capture sessions.
+        2. Press Alt+G on Description.
+        3. Open a completed submission.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: For sync problems, tell us what the cat and the Sync queue showed.
+      placeholder: I expected one captured attempt, but the count stayed at zero until I reloaded the page.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, operating system, and Leet2Git version
+      description: Share what you know. You can find the extension version at chrome://extensions.
+      placeholder: Chrome 158, Fedora 45, Leet2Git 0.1.0

@@ -1,0 +1,22 @@
+name: Suggest a feature
+description: Tell us what would make Leet2Git more useful to you.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This suggestion will be public.** Use sample data and leave out private details.
+        For security concerns, [send a private report](https://github.com/Arif-kemal/Leet2Git/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      placeholder: After I submit a solution, I want to know if it reached GitHub without opening the popup.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What would help?
+      placeholder: When I hover over the cat, show a link to the commit once the sync finishes.
+    validations:
+      required: true
