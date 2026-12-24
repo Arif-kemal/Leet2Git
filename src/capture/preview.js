@@ -4,6 +4,7 @@ const submissionFields=[
     ["Language","language"],["Submitted code","code"],["Status","status"],["Submission ID","submissionId"],["Submitted at","submittedAt"]
 ];
 const sessionFields=[
+    ["LeetCode account","account"],["Result author","author"],["Ownership","ownership"],
     ["Submit observed","submitObserved"],["Judging observed","judgingObserved"],["Panel ID","panelIdentity"],
     ["Code refreshed","codeUpdated"],["Verdict refreshed","verdictUpdated"]
 ];

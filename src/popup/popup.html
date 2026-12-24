@@ -44,7 +44,8 @@
         </div>
       </section>
       <p id="github-error" role="alert" hidden></p>
-      <button id="github-connect" class="primary" type="button" disabled>Connect GitHub</button>
+      <p id="github-access-hint">When installing the GitHub App, choose <strong>Only select repositories</strong> and pick your solutions repository.</p>
+      <button id="github-connect" aria-describedby="github-access-hint" class="primary" type="button" disabled>Connect GitHub</button>
       <section id="github-repositories" class="card" aria-label="GitHub repositories" hidden>
         <details id="destination">
           <summary>
@@ -56,9 +57,10 @@
               Use an existing repository
               <select id="github-repository"></select>
             </label>
-            <p>Verified captures will sync to the chosen repository. Anyone with access can see your code.</p>
+            <p>Verified captures will sync to the chosen repository. Anyone with access can see your code, submission ID, time and result. Public repositories make these visible to everyone.</p>
             <button id="github-select-repository" type="button" hidden>Select and allow sync</button>
             <button id="github-refresh-repositories" type="button">Refresh repositories</button>
+            <p>Choosing a sync destination here leaves the app’s GitHub permissions unchanged. Review which repositories it can access on GitHub.</p>
             <a href="https://github.com/settings/installations" target="_blank" rel="noopener noreferrer">Manage GitHub App access</a>
             <details id="github-create-repository-options">
               <summary>Create a new repository</summary>
@@ -145,6 +147,7 @@
               <p id="github-readme-index-status" role="status"></p>
             </section>
             <button id="github-disconnect" type="button" hidden>Disconnect locally</button>
+            <p>Disconnecting keeps earlier commits on GitHub. To revoke access, open <a href="https://github.com/settings/apps/authorizations" target="_blank" rel="noopener noreferrer">Authorized GitHub Apps</a>.</p>
           </div>
         </details>
         <details id="developer-tools" hidden>

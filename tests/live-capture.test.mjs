@@ -478,3 +478,50 @@ test("capture details retain the signals that verified the latest submission",as
     assert.equal(checks.codeUpdated,"Yes");
     assert.equal(checks.verdictUpdated,"Yes");
 });
+
+test("waits for both profiles and discards a candidate if the visible author changes between frames",async()=>{
+    const session=page(url,{accounts:[]});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.diagnostics.ownership,"Unverified");
+    session.update({});
+    await session.frame();
+    session.update({authors:["another_author"]});
+    await session.render();
+    assert.deepEqual(attempts(session),[]);
+    assert.equal(session.messages.at(-1).readout.diagnostics.ownership,"Mismatch");
+    session.update({});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    assert.equal(attempts(session)[0].code,acceptedCode);
+});
+
+test("a delayed toolbar account unlocks a completed result without another submit or shortcut",async()=>{
+    const session=page(url,{accounts:[],hiddenDescription:true});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.diagnostics.account,"No visible account link");
+    assert.deepEqual(attempts(session),[]);
+    const accounts=[{kind:"toolbar",name:"test_viewer"}];
+    session.update({accounts,hiddenDescription:true});
+    await session.render();
+    assert.deepEqual(attempts(session).map(item=>item.submissionId),["123456"]);
+    session.update({accounts:[{kind:"toolbar",name:"different_user"}]});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.diagnostics.ownership,"Mismatch");
+    assert.equal(attempts(session).length,1);
+});
+
+test("a late User Menu profile unlocks the result once and changing accounts blocks it again",async()=>{
+    const session=page(url,{userMenus:[{}]});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.diagnostics.account,"User Menu found without a usable profile link");
+    assert.deepEqual(attempts(session),[]);
+    session.update({userMenus:[{profiles:["test_viewer"],closed:false}]});
+    await session.render();
+    session.update({userMenus:[{profiles:["test_viewer"]}]});
+    await session.render();
+    assert.equal(attempts(session).length,1);
+    session.update({userMenus:[{profiles:["other_user"]}]});
+    await session.render();
+    assert.equal(session.messages.at(-1).readout.diagnostics.ownership,"Mismatch");
+    assert.equal(attempts(session).length,1);
+});

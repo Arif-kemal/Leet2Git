@@ -72,7 +72,7 @@ test("diagnoses a hidden or unmounted Description pane with the Accepted pane vi
         assert.equal(problem,undefined);
         assert.equal(attempt.code,acceptedCode);
         assert.deepEqual(diagnostics,{
-            problemId:titleIssue,problemTitle:titleIssue,problemSlug:"Detected from URL",difficulty:difficultyIssue,
+            account:"Detected",author:"Detected",ownership:"Matched",problemId:titleIssue,problemTitle:titleIssue,problemSlug:"Detected from URL",difficulty:difficultyIssue,
             language:"Detected",code:"Detected",status:"Detected",submissionId:"Detected from URL",submittedAt:"Detected"
         });
     }
@@ -141,8 +141,9 @@ test("opens diagnostics in the existing preview when capture fails",async()=>{
     assert.deepEqual(nodes["#diagnostics"],{hidden:false,open:true});
     assert.equal(nodes["#submission"].hidden,true);
     assert.equal(nodes["#code"].textContent,undefined);
-    assert.equal(rows.length,9);
+    assert.equal(rows.length,12);
     assert.deepEqual(Object.fromEntries(rows),{
+        "LeetCode account":"Detected","Result author":"Detected",Ownership:"Matched",
         "Problem ID":result.diagnostics.problemId,"Problem title":result.diagnostics.problemTitle,Slug:"Detected from URL",
         Difficulty:result.diagnostics.difficulty,Language:"Detected","Submitted code":"Incomplete (submitted code is folded)",
         Status:"Detected","Submission ID":"Detected from URL","Submitted at":"Detected"
@@ -206,8 +207,9 @@ test("stops the page read when the tab navigated between the command and injecti
 test("registers the command with only temporary LeetCode access",async()=>{
     const manifest=JSON.parse(await readFile(new URL("../manifest.json",import.meta.url),"utf8"));
     assert.equal(manifest.commands["capture-submission"].suggested_key.default,"Alt+G");
-    assert.ok(manifest.permissions.includes("activeTab"));
-    assert.ok(manifest.permissions.includes("scripting"));
+    assert.deepEqual(manifest.permissions.toSorted(),["activeTab","alarms","identity","scripting","storage"]);
+    assert.equal(manifest.optional_permissions,undefined);
+    assert.equal(manifest.optional_host_permissions,undefined);
     assert.ok(!manifest.host_permissions.some((permission)=>permission.includes("leetcode")));
     assert.ok(!manifest.permissions.includes("history"));
     assert.equal(manifest.content_scripts,undefined);
@@ -426,4 +428,88 @@ test("reports a blocked injection without showing Chrome's internal error",async
     const {values}=mockChrome(context,async()=>{throw new Error("Internal injection error");});
     await captureSubmission("capture-submission",{id:42,url});
     assert.deepEqual(Object.values(values),[{message:"Leet2Git could not read this submission. Try again."}]);
+});
+
+test("checks independent account and author profiles before reading any code",()=>{
+    const other="different_user";
+    for(const options of [
+        {accounts:[]},{authors:[],shownDate:true},{authors:[other]},{accounts:[other,"test_viewer"]},
+        {authors:["test_viewer",other]},{accounts:[{name:"test_viewer",hidden:true}]},
+        {authors:[{name:"test_viewer",origin:"https://example.org"}]},
+        {authors:["test_viewer/extra"]},{accounts:["test_viewer", {name:"test_viewer",origin:"https://example.org"}]}
+    ]){
+        const document=submissionDetail(options);
+        const [result]=document.querySelectorAll('[data-e2e-locator="submission-result"]');
+        const panel=result.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]');
+        panel.querySelectorAll=()=>assert.fail("must not read code on an unverified result");
+        const readout=runInNewContext(`(${readSubmissionPage})(...args)`,{document,location:route,args});
+        assert.equal(readout.attempt,undefined);
+        assert.equal(readout.ownerVerified,undefined);
+        assert.match(readout.diagnostics.ownership,/^(Unverified|Mismatch)$/);
+        assert.match(readout.diagnostics.code,/^Not checked/);
+        assert.doesNotMatch(JSON.stringify([readout.message,readout.diagnostics]),/test_viewer|different_user|class Solution/);
+    }
+    const verified=readDetail({authors:["test_viewer","test_viewer",{name:other,hidden:true}]});
+    assert.equal(verified.ownerVerified,true);
+    assert.equal(verified.attempt.code,acceptedCode);
+});
+
+test("direct account pictures in the practice toolbar work without a menu, including confirmation",()=>{
+    for(const kind of ["avatar","toolbar","navigation"]){
+        const options={accounts:[{name:"test_viewer",kind}],hiddenDescription:true};
+        const result=readDetail(options);
+        assert.equal(result.diagnostics.ownership,"Matched",kind);
+        assert.equal(result.attempt.code,acceptedCode);
+        assert.equal(result.problem,undefined);
+        const confirmation=readDetail(options,route,["/problems/two-sum/","two-sum",null,{accountOnly:true}]);
+        assert.deepEqual(structuredClone(confirmation),{viewer:"test_viewer"});
+        const mismatch=readDetail({...options,authors:["different_author"]});
+        assert.equal(mismatch.diagnostics.ownership,"Mismatch");
+        assert.equal(mismatch.attempt,undefined);
+    }
+});
+
+test("an author picture, a sidebar, an editor or conflicting account links cannot supply the viewer",()=>{
+    const direct={kind:"toolbar",name:"test_viewer"};
+    for(const accounts of [[],["another_viewer",direct],[direct,{...direct,name:"someone_else"}],
+        [{...direct,origin:"https://example.org"}],[{...direct,hidden:true}],
+        ...["editor","sidebar","pageRoot","hiddenImage","result","text"].map(kind=>[{...direct,kind}])]){
+        const result=readDetail({accounts});
+        assert.equal(result.attempt,undefined);
+        assert.equal(result.diagnostics.ownership,"Unverified");
+        assert.equal(result.diagnostics.author,"Detected");
+        assert.doesNotMatch(JSON.stringify(result.diagnostics),/test_viewer|another_viewer|someone_else|https:/);
+    }
+});
+
+test("the navbar User Menu can identify the viewer without reading its text or opening it",()=>{
+    for(const closed of [true,false]){
+        const options={userMenus:[{profiles:["test_viewer","test_viewer"],closed}]};
+        const result=readDetail(options);
+        assert.equal(result.diagnostics.ownership,"Matched");
+        assert.equal(result.attempt.code,acceptedCode);
+        assert.doesNotMatch(JSON.stringify(result.diagnostics),/test_viewer|https:/);
+        const confirmation=readDetail(options,route,["/problems/two-sum/","two-sum",null,{accountOnly:true}]);
+        assert.equal(confirmation.viewer,"test_viewer");
+        const different=readDetail({...options,authors:["other_author"]});
+        assert.equal(different.diagnostics.ownership,"Mismatch");
+        assert.equal(different.attempt,undefined);
+    }
+});
+
+test("an unbound or ambiguous menu never vouches for the author",()=>{
+    const current={profiles:["test_viewer"]};
+    for(const userMenus of [
+        [{}],[{...current,hidden:true}],[{...current,unrelated:true}],[{...current,noAvatar:true}],
+        [{...current,textOnly:true}],[current,current],
+        [{profiles:["test_viewer","other_user"]}],[{profiles:[{name:"test_viewer",origin:"https://example.org"}]}]
+    ]){
+        const result=readDetail({userMenus});
+        assert.equal(result.attempt,undefined);
+        assert.equal(result.diagnostics.ownership,"Unverified");
+        assert.match(result.diagnostics.code,/Not checked/);
+    }
+    const conflicting=readDetail({userMenus:[current],accounts:["other_user"]});
+    assert.equal(conflicting.attempt,undefined);
+    assert.equal(conflicting.diagnostics.ownership,"Unverified");
 });

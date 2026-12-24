@@ -2205,3 +2205,123 @@ test("an unknown or inconsistent visibility never uploads code",async context=>{
     assert.equal(queuedEntries(local)[0].failure,"visibilityChanged");
     assert.deepEqual(writeCalls(calls),[]);
 });
+
+test("manual and live ownership failures cannot enter local history, statistics or an approved queue",async context=>{
+    mockGitHub(context);
+    const worker=await mockWorker(context);
+    const {local,sessionData,request,capture}=worker;
+    const {description,toggle,send,setting,saved}=liveSession(worker);
+    await request(pauseMessage(true));
+    local["statisticsEnabled:42/submission"]=true;
+    local["githubCaptureSyncApproval:42:101"]={accountId:42,repository:selection(repository)};
+    const other={authors:["different_user"],sourceCode:"unrelated private solution"};
+    const {preview}=await capture(resultUrl,other);
+    assert.equal(preview.diagnostics.ownership,"Mismatch");
+    assert.equal(preview.submission,undefined);
+    assert.equal(preview.sync,undefined);
+    await setting(true);
+    await toggle(42);
+    for(const options of [other,{accounts:[]},{authors:[]}]){
+        const result=await send(42,description,{panelId:"123456",...options},{action:"details"});
+        assert.equal(result.recorded,false);
+        assert.equal(result.badge.review,false);
+        assert.ok(result.badge.attention);
+    }
+    await send(42,description,{hiddenResult:true});
+    assert.equal(saved(42).problems["two-sum"].snapshots.length,0);
+    assert.equal(local.statisticsPending?.observations?.length??0,0);
+    assert.deepEqual(queuedEntries(local),[]);
+    assert.doesNotMatch(JSON.stringify([sessionData,local]),/test_viewer|different_user|unrelated private solution/);
+});
+
+test("only the original account can complete its pending result after switching views",async context=>{
+    mockGitHub(context);
+    const worker=await mockWorker(context);
+    const {local,sessionData,request}=worker;
+    const {description,toggle,send,setting}=liveSession(worker);
+    await request(pauseMessage(true));
+    local["statisticsEnabled:42/submission"]=true;
+    local["githubCaptureSyncApproval:42:101"]={accountId:42,repository:selection(repository)};
+    await setting(true);
+    await toggle(42);
+    const pending=await send(42,description,{panelId:"123456",hiddenDescription:true});
+    assert.equal(pending.badge.pendingDetails,true);
+    for(const options of [{accounts:[],hiddenResult:true},{accounts:["another_account"],hiddenResult:true},
+        {accounts:["another_account"],authors:["another_account"],panelId:"123457"}]){
+        const blocked=await send(42,description,options,{action:"details"});
+        assert.equal(blocked.recorded,false);
+        assert.ok(blocked.badge.attention);
+        assert.deepEqual(blocked.badge.attempts,[]);
+        assert.equal(local.statisticsPending?.observations?.length??0,0);
+        assert.deepEqual(queuedEntries(local),[]);
+    }
+    await send(42,description,{hiddenResult:true});
+    assert.deepEqual(queuedEntries(local).map(entry=>entry.submission.submissionId),["123456"]);
+    assert.equal(local.statisticsPending.observations.length,1);
+    assert.doesNotMatch(JSON.stringify([sessionData,local]),/test_viewer|another_account/);
+});
+
+test("a preview cannot release a legacy capture missing the owner check",async context=>{
+    mockGitHub(context);
+    const {capture,request,sessionData,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const review=await capture();
+    delete sessionData.captureLeetCodeSessions[42].problems["two-sum"].owner;
+    assertFailed(await request(review.message,review.sender),/captured results changed/i);
+    const {preview}=await capture("https://leetcode.com/problems/two-sum/description/",{hiddenResult:true});
+    assert.match(preview.message,/predate ownership/);
+    assert.equal(preview.sync,undefined);
+    assert.deepEqual(queuedEntries(local),[]);
+});
+
+test("an open confirmation cannot queue code after the visible LeetCode account changes",async context=>{
+    mockGitHub(context);
+    const {capture,request,local}=await mockWorker(context);
+    await request(pauseMessage(true));
+    const first=await capture();
+    await capture(resultUrl,{accounts:["other_account"],authors:["other_account"]});
+    assertFailed(await request(first.message,first.sender),/captured results changed/i);
+    assert.deepEqual(queuedEntries(local),[]);
+});
+
+test("a direct toolbar profile allows one paused capture after expanding the code and adding Description",async context=>{
+    const calls=mockGitHub(context);
+    const {capture,local,request}=await mockWorker(context);
+    await request(pauseMessage(true));
+    local["statisticsEnabled:42/submission"]=true;
+    local["githubCaptureSyncApproval:42:101"]={accountId:42,repository:selection(repository)};
+    const accounts=[{kind:"toolbar",name:"test_viewer"}];
+    const detail={accounts,hiddenDescription:true};
+    const folded=await capture(resultUrl,{...detail,folded:true});
+    assert.equal(folded.preview.diagnostics.ownership,"Matched");
+    assert.match(folded.preview.diagnostics.code,/folded/);
+    assert.equal(folded.preview.count,0);
+    const pending=await capture(resultUrl,detail);
+    assert.equal(pending.preview.count,1);
+    assert.deepEqual(queuedEntries(local),[]);
+    await capture("https://leetcode.com/problems/two-sum/description/",{accounts,hiddenResult:true});
+    await capture(resultUrl,detail);
+    assert.deepEqual(queuedEntries(local).map(entry=>entry.submission.code),[acceptedCode]);
+    assert.equal(local.statisticsPending.observations.length,1);
+    assert.deepEqual(writeCalls(calls),[]);
+});
+
+test("only the matching User Menu account can complete a paused capture on Description",async context=>{
+    const calls=mockGitHub(context);
+    const {capture,local,request,sessionData}=await mockWorker(context);
+    await request(pauseMessage(true));
+    local["statisticsEnabled:42/submission"]=true;
+    local["githubCaptureSyncApproval:42:101"]={accountId:42,repository:selection(repository)};
+    const userMenus=[{profiles:["test_viewer"]}];
+    const pending=await capture(resultUrl,{userMenus,hiddenDescription:true});
+    assert.equal(pending.preview.count,1);
+    const description="https://leetcode.com/problems/two-sum/description/";
+    await capture(description,{userMenus:[{profiles:["other_user"]}],hiddenResult:true});
+    assert.deepEqual(queuedEntries(local),[]);
+    await capture(description,{userMenus,hiddenResult:true});
+    await capture(resultUrl,{userMenus,hiddenDescription:true});
+    assert.deepEqual(queuedEntries(local).map(entry=>entry.submission.code),[acceptedCode]);
+    assert.equal(local.statisticsPending.observations.length,1);
+    assert.doesNotMatch(JSON.stringify([sessionData,local]),/test_viewer|other_user/);
+    assert.deepEqual(writeCalls(calls),[]);
+});

@@ -135,8 +135,9 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
         const fresh=attempt && !captured.has(attempt.submissionId);
         //a partial render must not become a permanent entry before the next paint
         if(fresh && (action!=="observe" || !cycle.candidate || cycle.candidate.submissionId!==attempt.submissionId ||
-            !matches(cycle.candidate,attempt))){
+            cycle.viewer!==readout.viewer || !matches(cycle.candidate,attempt))){
             cycle.candidate=attempt;
+            cycle.viewer=readout.viewer;
             schedule();
             if(action==="observe"){
                 return;
@@ -146,7 +147,7 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
         }else if(!attempt){
             cycle.candidate=undefined;
         }
-        const current=JSON.stringify([path,readout.attempt?[readout.attempt,readout.problem]:readout]);
+        const current=JSON.stringify([path,readout.attempt?[readout.attempt,readout.problem,readout.viewer]:readout]);
         if(action==="observe" && signature===current){
             if(attempt && !fresh && !cycle.submitClick){
                 lastBlock=codeNode;
@@ -239,7 +240,7 @@ export function observeLeetCodePage(problemSlug,sessionId,attachedPath){
         }
     });
     observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
-        attributeFilter:["class","style","hidden","aria-hidden","datetime","href","data-submission-id","data-e2e-locator"]});
+        attributeFilter:["class","style","hidden","aria-hidden","datetime","href","id","role","alt","aria-label","aria-labelledby","data-cy","data-submission-id","data-e2e-locator"]});
     globalThis.navigation?.addEventListener("currententrychange",()=>{
         if(location.pathname!==prefix && !location.pathname.startsWith(`${prefix}/`)){
             void scan("observe");

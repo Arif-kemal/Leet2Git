@@ -29,7 +29,7 @@ function text(nodeValue){
 export function submissionDetail({status="Accepted",hiddenTitle=false,hiddenDifficulty=false,folded=false,noSource=false,
     ambiguous=false,blankCode=false,noLanguage=false,shownDate=false,noDescription=false,hiddenDescription=false,titleText="1. Two Sum",
     difficultyText="Easy",languageLabel,unsupportedLayout=false,missingTime=false,timeText="2026-12-17 13:42 UTC",
-    panelId,hiddenResult=false,draftCode="editor draft",sourceCode,dateTime,extraTime,extraTitle}={}){
+    userMenus=[],accounts=userMenus.length?[]:["test_viewer"],authors=["test_viewer"],panelId,hiddenResult=false,draftCode="editor draft",sourceCode,dateTime,extraTime,extraTitle}={}){
     const panel=element("",{id:panelId,hidden:hiddenResult});
     const result=element(status,{hidden:hiddenResult,closest:{'.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]':panel}});
     const difficultySelector='[class*="text-difficulty-"], .text-sd-easy, .text-sd-medium, .text-sd-hard';
@@ -45,7 +45,55 @@ export function submissionDetail({status="Accepted",hiddenTitle=false,hiddenDiff
         time.push(element(extraTime));
     }
     const dateLabels=shownDate?[element("user submitted at Dec 17, 2026 16:42")]:[];
-    const header=element("",{children:[element("",{children:[result]})],queries:{time,span:dateLabels}});
+    function links(profiles,placement="menu"){
+        return profiles.map(item=>{
+            const {name,hidden,origin="https://leetcode.com",kind=placement}=typeof item==="string"?{name:item}:item;
+            const img=element("",{tagName:"IMG",hidden:kind==="hiddenImage"});
+            const link=Object.assign(element(name,{hidden,tagName:"A",queries:{img:kind==="text"?[]:[img]}}),
+                {origin,pathname:"/u/"+name+"/"});
+            const submit=element("Submit",{tagName:"BUTTON"});
+            const bar=element("",{children:[link],matches:kind==="navigation"?['nav, header, [role="navigation"], [role="banner"], [role="toolbar"], #navbar']:[],
+                queries:{
+                    '[data-e2e-locator="console-submit-button"], [data-cy="submit-code-btn"]':["sidebar","navigation"].includes(kind)?[]:[submit],
+                    'button, [role="button"]':[submit],
+                    '[data-e2e-locator="submission-result"], .flexlayout__tab, [role="tabpanel"], .monaco-editor':kind==="pageRoot"?[result]:[]
+                }});
+            link.closest=selector=>{
+                if(kind==="menu" && selector.includes('[data-e2e-locator="user-menu"]'))return bar;
+                if(kind==="avatar" && selector.includes("#navbar_user_avatar"))return link;
+                if(kind==="result" && selector.includes(".flexlayout__tab"))return panel;
+                if(kind==="editor" && selector.includes(".monaco-editor"))return bar;
+                return null;
+            };
+            return link;
+        });
+    }
+    const menuLinks=[];
+    const triggers=userMenus.map(({profiles=[],closed=true,hidden=false,unrelated=false,noAvatar=false,textOnly=false})=>{
+        const items=links(profiles.map(item=>({hidden:closed,...(typeof item==="string"?{name:item}:item)})),"text");
+        const picture=element("",{tagName:"IMG",hidden:closed});
+        if(items.length && !textOnly){
+            items[0].pathname=items[0].pathname.slice(0,-1);
+            items[0].querySelector=selector=>selector==='img[alt="Avatar" i]'?picture:null;
+        }
+        const content=element("",{hidden:closed,children:items,queries:{'a[href*="/u/"]':items}});
+        const dropdown=element("",{hidden:closed,children:[content],queries:{
+            "#web-user-menu #web-user-dropdown-content":unrelated?[]:[content]
+        }});
+        dropdown.contains=node=>items.includes(node);
+        dropdown.getAttribute=name=>name==="aria-hidden" && closed?"true":null;
+        const trigger=element("",{tagName:"BUTTON",hidden,queries:{"#navbar_user_avatar":noAvatar?[]:[element()]}});
+        trigger.nextElementSibling=dropdown;
+        for(const link of items){
+            link.closest=selector=>closed && selector.includes('[aria-hidden="true"]')?dropdown:null;
+        }
+        menuLinks.push(...items);
+        return trigger;
+    });
+    const authorLinks=links(authors,"result");
+    const header=element("",{children:[element("",{children:[result]})],
+        closest:{'.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]':panel},
+        queries:{time,span:dateLabels,'a[href*="/u/"]':authorLinks}});
     const language=languageLabel??(accepted?"Python3":"JavaScript");
     const code=sourceCode!==undefined?[text(sourceCode)]:blankCode?[text(" \n ")]:accepted?[
         text("\n"),element("",{children:[text("class Solution:")]}),text("\n\tdef twoSum(self, nums, target):  \n\n\t\treturn [0, 1]\n")
@@ -70,6 +118,8 @@ export function submissionDetail({status="Accepted",hiddenTitle=false,hiddenDiff
         node.parentElement=panel;
     }
     return element("",{queries:{
+        'nav button[aria-label="User Menu"]':triggers,
+        'a[href*="/u/"]':[...links(accounts),...menuLinks,...authorLinks],
         '[data-e2e-locator="submission-result"]':ambiguous?[result,result]:[result],
         '.text-title-large, [data-cy="question-title"], h1':noDescription?[]:extraTitle?[title,element(extraTitle)]:[title],
         [difficultySelector]:noDescription?[]:[difficulty]

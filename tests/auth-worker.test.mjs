@@ -213,3 +213,58 @@ test("a source burst stops before the shared limit and uses separate rotating ke
     assert.equal(shared.mock.callCount(),0);
     assert.equal(upstream.mock.callCount(),0);
 });
+
+test("the source threshold leaves room in each shared endpoint budget",()=>{
+    const config=JSON.parse(readFileSync(new URL("../worker/wrangler.jsonc",import.meta.url),"utf8"));
+    const {AUTH_BURST:source,AUTH_LIMIT:shared}=Object.fromEntries(config.ratelimits.map(item=>[item.name,item]));
+    assert.notEqual(source.namespace_id,shared.namespace_id);
+    assert.equal(source.simple.period,10);
+    assert.equal(shared.simple.period,60);
+    assert.ok(source.simple.limit>=1);
+    assert.ok(shared.simple.limit<=60);
+    const perMinute=source.simple.limit*60/source.simple.period;
+    assert.ok(perMinute<=shared.simple.limit/3);
+});
+
+test("invalid login requests count against their source but spare the shared allowance",async context=>{
+    const upstream=context.mock.method(globalThis,"fetch",()=>assert.fail());
+    const source=context.mock.fn(()=>({success:true}));
+    const shared=context.mock.fn(()=>({success:true}));
+    const config={...env,AUTH_BURST:{limit:source},AUTH_LIMIT:{limit:shared}};
+    const data=await start();
+    assert.equal((await post("/github/start",{},config)).status,400);
+    assert.equal((await post("/github/exchange",{...data,envelope:"invalid"},config)).status,409);
+    assert.equal(source.mock.callCount(),2);
+    assert.equal(shared.mock.callCount(),0);
+    assert.equal(upstream.mock.callCount(),0);
+});
+
+test("a busy network can retry later while a second network still starts sign-in",async context=>{
+    const config=JSON.parse(readFileSync(new URL("../worker/wrangler.jsonc",import.meta.url),"utf8"));
+    const clock=context.mock.method(Date,"now",()=>1700000000000);
+    const counters=new Map();
+    let seconds=0;
+    const bindings=Object.fromEntries(config.ratelimits.map(({name,simple:{limit,period}})=>[name,{
+        limit({key}){
+            const bucket=JSON.stringify([name,key,Math.floor(seconds/period)]);
+            const count=(counters.get(bucket)??0)+1;
+            counters.set(bucket,count);
+            return {success:count<=limit};
+        }
+    }]));
+    const body=JSON.stringify({redirectUri,state:randomOAuthValue(),codeChallenge:await createPkceChallenge(randomOAuthValue())});
+    async function login(address){
+        const response=await worker.fetch(new Request(url+"/github/start",{
+            method:"POST",headers:{...headers,"CF-Connecting-IP":address},body
+        }),{...env,...bindings});
+        return response.status;
+    }
+    for(seconds=0;seconds<60;seconds+=10){
+        clock.mock.mockImplementation(()=>1700000000000+seconds*1000);
+        for(let i=0;i<3;i++){
+            assert.equal(await login("192.0.2.10"),200);
+        }
+        assert.equal(await login("192.0.2.10"),429);
+        assert.equal(await login("192.0.2.11"),200);
+    }
+});

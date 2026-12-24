@@ -1,6 +1,7 @@
 import {normalizeProblem,normalizeSubmission} from "../github/submission.js";
 import {createCaptureSession} from "./capture-session.js";
 import {createSessionStorage} from "./session-storage.js";
+import {readSubmissionPage} from "./submission-page.js";
 import {readSubmissionTime} from "./submission-time.js";
 
 const storageKey="captureLeetCodeSessions";
@@ -109,8 +110,17 @@ function verifySubmission(current,snapshot,issue){
     }
 }
 
+//keep the account comparison local to one problem in this tab, even after a reload
+async function accountTag(viewer,salt=crypto.randomUUID()){
+    const bytes=new TextEncoder().encode(salt+"."+viewer);
+    const digest=await crypto.subtle.digest("SHA-256",bytes);
+    return {salt,value:btoa(String.fromCharCode(...new Uint8Array(digest)))};
+}
+
 export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout,{destination,details=false}={}){
-    const {attempt,problem,message,diagnostics}=readout;
+    const {attempt,problem,message,diagnostics,viewer}=readout;
+    const hasViewer=typeof viewer==="string" && /^[a-zA-Z0-9_-]{1,64}$/.test(viewer);
+    let ownershipIssue;
     const invalidProblem=["problemId","problemTitle","difficulty"].some((field)=>diagnostics[field]?.startsWith("Invalid"));
     let incoming,problemIssue;
     if(problem?.problemSlug===problemSlug){
@@ -126,6 +136,21 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
     let attemptIssue;
     const {session,outcome}=await storage.update(tabId,async(saved,tabs)=>{
         const same=problemSession(saved,problemSlug);
+        if(attempt && (!hasViewer || readout.ownerVerified!==true)){
+            ownershipIssue="Could not verify the submission owner. Reopen your result.";
+        }else if(same?.snapshots.length && !same.owner){
+            ownershipIssue="Saved results predate ownership checks. Open your result in a new tab.";
+        }else if(same?.owner && !hasViewer){
+            ownershipIssue=message??"Could not verify the current LeetCode account in the toolbar. Saved results were kept.";
+        }
+        if(ownershipIssue){
+            return {session:saved};
+        }
+        const owner=(same?.owner || scopedAttempt)?await accountTag(viewer,same?.owner?.salt):undefined;
+        if(same?.owner && same.owner.value!==owner.value){
+            ownershipIssue="The LeetCode account changed. Open this problem in a new tab.";
+            return {session:saved};
+        }
         if(!scopedAttempt && !incoming){
             return {session:saved};
         }
@@ -171,13 +196,17 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
                 syncById[submissionId]={...destination,queued:false};
             }
         }
-        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,syncById,
+        const current={problemSlug,problem:metadata,verifiedProblem,snapshots:refreshed,syncById,owner,
             ...(newConflict?{conflicts:[...conflicts,submissionId]}:conflicts.length?{conflicts}:{})};
         return {session:{problems:{...problems,[problemSlug]:current},...(saved?.activity?{activity:saved.activity}:{})},
             outcome:!errors[outcome] && !same?.verifiedProblem && verifiedProblem && same?.snapshots.length?"completed":
                 revalidated?"revalidated":outcome};
     });
     const current=problemSession(session,problemSlug);
+    if(ownershipIssue){
+        return {result:{message:ownershipIssue,diagnostics:{...diagnostics,ownership:"Unverified"}},submissions:[],
+            badge:{count:null,attempts:[],attention:ownershipIssue}};
+    }
     const snapshots=current?.snapshots??[];
     const count=snapshots.length;
     const saved=errors[outcome] || attemptIssue || message?undefined:submissionId?snapshots.find((snapshot)=>snapshot.submissionId===submissionId):
@@ -192,7 +221,7 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
             incoming?"Problem details saved. Open a completed result and press Alt+G.":"Open a completed submission result to capture it.";
     const checks=attemptIssue?{...diagnostics,submittedAt:`Invalid (${attemptIssue})`}:diagnostics;
     const attempts=snapshots.map(({submissionId,status,submittedAt})=>({submissionId,status,submittedAt}));
-    const candidates=!current?.verifiedProblem?[]:details || outcome==="completed"?snapshots:
+    const candidates=!current?.verifiedProblem || !current.owner || message?[]:details || outcome==="completed"?snapshots:
         attention?[]:submissionId?saved && scopedAttempt?[saved]:[]:incoming?snapshots:[];
     const submissions=[],warnings=[];
     for(const snapshot of candidates){
@@ -212,7 +241,14 @@ export async function saveLeetCodeReadout(tabId,problemSlug,submissionId,readout
 export async function readVerifiedCaptures({tabId,problemSlug,submissionIds},matchesDestination){
     const {session}=await storage.update(tabId,(session)=>({session}));
     const current=problemSession(session,problemSlug);
-    if(!current?.verifiedProblem){
+    if(!current?.verifiedProblem || !current.owner){
+        return [];
+    }
+    //an earlier preview may still be open after a LeetCode account switch
+    const [frame]=await chrome.scripting.executeScript({target:{tabId},func:readSubmissionPage,
+        args:[`/problems/${problemSlug}/`,problemSlug,null,{accountOnly:true}]}).catch(()=>[]);
+    const viewer=frame?.result?.viewer;
+    if(!viewer || current.owner.value!==(await accountTag(viewer,current.owner.salt)).value){
         return [];
     }
     return current.snapshots.filter(({submissionId})=>{

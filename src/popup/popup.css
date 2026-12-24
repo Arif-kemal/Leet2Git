@@ -174,6 +174,8 @@ button{cursor:pointer;font-weight:600}
 button:hover:enabled{background:var(--tint);border-color:var(--accent)}
 button.primary{background:#a10c26;color:#fff;border-color:transparent}
 button.primary:hover:enabled{background:#820b1f;border-color:transparent}
+#github-access-hint{margin:12px 17px 0}
+#github-access-hint:has(+ #github-connect[hidden]){display:none}
 #github-connect{width:calc(100% - 34px);margin:14px 17px;padding:10px}
 #github-error,main>div[role="status"]{padding:0 17px}
 :disabled{opacity:.55;cursor:default}

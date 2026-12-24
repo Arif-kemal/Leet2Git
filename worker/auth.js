@@ -101,7 +101,7 @@ async function handle(request,env){
         return send(415,invalid);
     }
     const burst=await env.AUTH_BURST.limit({key:await burstKey(request,config,url.pathname)});
-    if(!burst.success || !(await env.AUTH_LIMIT.limit({key:url.pathname})).success){
+    if(!burst.success){
         return send(429,{error:"Too many sign-in requests."});
     }
     let data;
@@ -121,14 +121,21 @@ async function handle(request,env){
         if(Object.keys(data).length!==3 || !isOAuthValue(data.codeChallenge)){
             return send(400,invalid);
         }
+    }else{
+        if(Object.keys(data).length!==5 || !isAuthorizationCode(data.code) || !isOAuthValue(data.codeVerifier) || !Object.hasOwn(data,"envelope")){
+            return send(400,invalid);
+        }
+        if(!await matchesAttempt(config,data)){
+            return send(409,invalid);
+        }
+    }
+    //keep malformed requests out of the shared sign-in allowance
+    if(!(await env.AUTH_LIMIT.limit({key:url.pathname})).success){
+        return send(429,{error:"Too many sign-in requests."});
+    }
+    if(starting){
         const envelope=await attemptSignature(config,data.state,data.codeChallenge,Date.now());
         return send(200,{clientId:config.clientId,envelope});
-    }
-    if(Object.keys(data).length!==5 || !isAuthorizationCode(data.code) || !isOAuthValue(data.codeVerifier) || !Object.hasOwn(data,"envelope")){
-        return send(400,invalid);
-    }
-    if(!await matchesAttempt(config,data)){
-        return send(409,invalid);
     }
     try{
         //manual mode lets us reject redirects without following them on Workers

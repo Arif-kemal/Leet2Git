@@ -1,10 +1,11 @@
 //chrome injects this function by itself, so keep its page helpers inside it
-export function readSubmissionPage(path,problemSlug,submissionId,{install=false,observe=false,cycle,checkResult}={}){
+export function readSubmissionPage(path,problemSlug,submissionId,{install=false,accountOnly=false,observe=false,cycle,checkResult}={}){
     if(install && location.origin==="https://leetcode.com" && location.pathname===path){
         globalThis.leet2gitReadSubmissionPage=readSubmissionPage;
         return true;
     }
-    if(location.origin!=="https://leetcode.com" || location.pathname!==path){
+    const samePage=accountOnly?location.pathname.startsWith(`/problems/${problemSlug}/`):location.pathname===path;
+    if(location.origin!=="https://leetcode.com" || !samePage){
         return {message:"The page changed. Open the submission and try again."};
     }
 
@@ -93,10 +94,99 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
         }
     }
 
-    const diagnostics={problemSlug:"Detected from URL"};
+    //use profile paths from two separate parts of the page, never display names or avatar URLs
+    function profile(links,closedMenu){
+        const handles=new Set();
+        for(const link of links){
+            //only the attached account dropdown may contribute a collapsed profile path
+            const collapsed=closedMenu && closedMenu.contains(link) && link.closest('[aria-hidden="true"], [hidden]')===closedMenu;
+            if(!collapsed && (!visible(link) || link.closest('[aria-hidden="true"], [hidden]'))){
+                continue;
+            }
+            if(link.closest('pre, code, [contenteditable], .monaco-editor, .cm-editor, .ace_editor, [role="dialog"]')){
+                continue;
+            }
+            const handle=link.origin===location.origin && link.pathname.match(/^\/u\/([a-zA-Z0-9_-]{1,64})\/?$/)?.[1];
+            if(!handle){
+                return;
+            }
+            handles.add(handle);
+        }
+        return handles.size===1?[...handles][0]:undefined;
+    }
+
+    //the practice toolbar can be a plain div with a direct link around the account picture
+    const outsideAccount='article, .flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"], '+
+        'pre, code, [contenteditable], .monaco-editor, .cm-editor, .ace_editor, [role="dialog"], [aria-hidden="true"], [hidden]';
+    const avatar='#navbar_user_avatar, [data-e2e-locator="user-avatar"]';
+    const menu='[aria-labelledby="navbar_user_avatar"], [data-e2e-locator="user-menu"]';
+    const submit='[data-e2e-locator="console-submit-button"], [data-cy="submit-code-btn"]';
+    function inPracticeToolbar(link){
+        //stop before the common page root so a result, comment or sidebar cannot identify the viewer
+        for(let bar=link.parentElement;bar && bar!==document.body && bar!==document.documentElement;bar=bar.parentElement){
+            if(bar.matches('main, [role="main"]') || bar.querySelector('[data-e2e-locator="submission-result"], .flexlayout__tab, [role="tabpanel"], .monaco-editor')){
+                break;
+            }
+            const button=bar.querySelector(submit);
+            if(button && visible(button) && !button.closest(outsideAccount)){
+                return true;
+            }
+            if(bar.matches('nav, header, [role="navigation"], [role="banner"], [role="toolbar"], #navbar')){
+                const buttons=bar.querySelectorAll('button, [role="button"]');
+                if(Array.from(buttons).some(node=>!node.closest(outsideAccount) && shownText(node)==="Submit")){
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    const accountLinks=[];
+    let outsideLinks=0,hasPicture=false;
+    for(const link of document.querySelectorAll('a[href*="/u/"]')){
+        if(link.closest(outsideAccount) || !visible(link)){
+            continue;
+        }
+        outsideLinks++;
+        if(link.closest(menu) || link.closest(avatar) || link.querySelector(avatar)){
+            accountLinks.push(link);
+            continue;
+        }
+        if(Array.from(link.querySelectorAll("img")).some(visible)){
+            hasPicture=true;
+            if(inPracticeToolbar(link)){
+                accountLinks.push(link);
+            }
+        }
+    }
+    const triggers=Array.from(document.querySelectorAll('nav button[aria-label="User Menu"]'))
+        .filter(button=>visible(button) && !button.closest(outsideAccount));
+    const trigger=triggers.length===1?triggers[0]:null;
+    const dropdown=trigger?.querySelector("#navbar_user_avatar")?trigger.nextElementSibling:null;
+    const content=dropdown?.querySelector("#web-user-menu #web-user-dropdown-content");
+    const closed=content && dropdown.getAttribute("aria-hidden")==="true";
+    //the account link wraps the menu avatar even while the dropdown is collapsed
+    if(content && (closed || visible(content))){
+        const candidates=Array.from(content.querySelectorAll('a[href*="/u/"]')).filter(link=>
+            !link.closest('article, .flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]'));
+        const hasAvatar=candidates.some(link=>link.querySelector('img[alt="Avatar" i]') &&
+            (closed?link.closest('[aria-hidden="true"], [hidden]')===dropdown:visible(link)));
+        if(hasAvatar){
+            accountLinks.push(...candidates);
+        }
+    }
+    const viewer=triggers.length>1?undefined:profile(accountLinks,closed?dropdown:null);
+    if(accountOnly){
+        return {viewer};
+    }
+    const account=viewer?detected:triggers.length>1?"Multiple User Menu buttons":
+        accountLinks.length?"Invalid or conflicting profile links":
+        content?"User Menu found without a usable profile link":triggers.length?"User Menu dropdown not mounted":
+        hasPicture?"Profile picture found outside the recognized toolbar":outsideLinks?"No recognized account picture":"No visible account link";
+    const diagnostics={problemSlug:"Detected from URL",account};
     const observedProblem=observe?readProblem(diagnostics):undefined;
     if(!observe && submissionId===undefined){
-        return {problem:readProblem(diagnostics),diagnostics};
+        return {problem:readProblem(diagnostics),viewer,diagnostics};
     }
 
     const excluded='.monaco-editor, .cm-editor, .ace_editor, textarea, [role="dialog"], .z-overlay';
@@ -109,7 +199,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     const verdict=shownText(result).toLowerCase().replace(/\s+/g," ").replace(/ \d+\s*\/\s*\d+ test\s?cases? passed$/,"");
     const status=statuses.find((value)=>value.toLowerCase()===verdict);
     if(observe && !submissionId && !results.length){
-        return {problem:observedProblem,diagnostics};
+        return {problem:observedProblem,viewer,diagnostics};
     }
     diagnostics.submissionId=submissionId?"Detected from URL":"Not checked (a completed result is required)";
     diagnostics.status=detected;
@@ -127,7 +217,7 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
         const blocked=panel?"Not checked (a completed verdict is required)":"Not checked (no matching submission panel)";
         const problemChecks=observe?{}:{problemId:blocked,problemTitle:blocked,difficulty:blocked};
         const message=observe?"Waiting for a single completed submission result.":"Open a completed submission result and try again.";
-        return {...(observe?{problem:observedProblem}:{}),message,diagnostics:{...diagnostics,
+        return {...(observe?{problem:observedProblem}:{}),viewer,message,diagnostics:{...diagnostics,
             ...problemChecks,language:blocked,code:blocked,submittedAt:blocked}};
     }
 
@@ -155,12 +245,29 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
         const blocked="Not checked (a verified submission ID is required)";
         const message=mismatch?"The result panel does not match this submission URL.":
             "Open or reload the submission detail page to verify its ID.";
-        return {problem,message,diagnostics:{...diagnostics,language:blocked,code:blocked,submittedAt:blocked}};
+        return {problem,viewer,message,diagnostics:{...diagnostics,language:blocked,code:blocked,submittedAt:blocked}};
     }
     submissionId??=panelId;
     if(observe && panelId){
         diagnostics.submissionId="Detected in the result panel";
     }
+
+    const resultHeader=result.parentElement===panel?panel:result.parentElement.parentElement;
+    //a profile elsewhere in the result panel could belong to a commenter
+    const author=resultHeader!==panel && resultHeader.closest('.flexlayout__tab, [role="tabpanel"], [data-e2e-locator="submission-detail"]')===panel &&
+        !resultHeader.querySelector("pre") && profile(resultHeader.querySelectorAll('a[href*="/u/"]'));
+    diagnostics.author=author?detected:"Missing or ambiguous";
+    if(!viewer || !author || viewer!==author){
+        const blocked="Not checked (submission ownership is unverified)";
+        const message=!viewer && triggers.length===1 && !accountLinks.length?
+            "LeetCode has not shown your profile link. Hover over the account picture without leaving this result.":
+            !viewer?"Could not identify a unique account in the LeetCode toolbar. Check the LeetCode account diagnostic.":
+            !author?"Cannot verify the author of this result. No code was captured.":
+                "This result belongs to another LeetCode account. No code was captured.";
+        return {message,viewer,diagnostics:{...diagnostics,ownership:viewer && author?"Mismatch":"Unverified",
+            language:blocked,code:blocked,submittedAt:blocked}};
+    }
+    diagnostics.ownership="Matched";
 
     const languages=/^(?:C\+\+|C#|C|Java|Python(?:\s?3)?|JavaScript|TypeScript|PHP|Swift|Kotlin|Dart|Go|Ruby|Scala|Rust|Racket|Erlang|Elixir|OCaml|Bash|SQL|MySQL|MS SQL Server|PostgreSQL|Oracle|Pandas|React|Vanilla JS)$/i;
     const sources=[];
@@ -220,7 +327,6 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
         diagnostics.code=blocks.length?"Missing (no visible block matches the submitted code header)":"Missing (no visible preformatted block in the submission panel)";
     }
 
-    const resultHeader=result.parentElement===panel?panel:result.parentElement.parentElement;
     const times=Array.from(resultHeader.querySelectorAll("time")).flatMap((node)=>{
         const text=shownText(node);
         return text?[[text,node.getAttribute("datetime")]]:[];
@@ -234,18 +340,18 @@ export function readSubmissionPage(path,problemSlug,submissionId,{install=false,
     if(!submittedAt){
         const message=timestamps.size>1?"LeetCode shows more than one submission time. Reopen the result.":
             "Open a result that shows its submission date and time.";
-        return {problem,message,diagnostics};
+        return {problem,viewer,message,diagnostics};
     }
     if(!validCode){
         const message=candidates>1?"Leet2Git found more than one submitted code block. Open a single result.":
             foldedCode?"Expand the full submitted code.":"Leet2Git could not read the full submitted code. Open the result with its code visible.";
-        return {problem,message,diagnostics};
+        return {problem,viewer,message,diagnostics};
     }
     const attempt={problemSlug,...source,status,submissionId,submittedAt,...(dateTime!==null?{dateTime}:{})};
     const message=checkResult?.(attempt,codeBlock,panelId,diagnostics,result);
     if(message){
         diagnostics.submissionId="Missing (result identity is unverified)";
-        return {problem,message,diagnostics};
+        return {problem,viewer,message,diagnostics};
     }
-    return {problem,attempt,diagnostics};
+    return {problem,attempt,viewer,ownerVerified:true,diagnostics};
 }
