@@ -36,4 +36,4 @@ Use **Pause sync** to pause automatic uploads. **Disconnect locally** clears the
 
 Removing the extension clears its Chrome extension storage, including unsent work. Disconnecting or uninstalling leaves existing commits on GitHub. Manage those separately in your repository. Earlier commits can still contain a file after you delete it.
 
-Ask general questions in [Discussions](https://github.com/Arif-kemal/Leet2Git/discussions). If private information may have been exposed, [report it privately](SECURITY.md). Leave tokens, cookies and private code out of reports.
+Ask general questions in [Discussions](https://github.com/Leet2Git-Community/Leet2Git/discussions). If private information may have been exposed, [report it privately](SECURITY.md). Leave tokens, cookies and private code out of reports.

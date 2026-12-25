@@ -1,4 +1,4 @@
-<!-- For security concerns, please use https://github.com/Arif-kemal/Leet2Git/security/advisories/new before opening a public PR. -->
+<!-- For security concerns, please use https://github.com/Leet2Git-Community/Leet2Git/security/advisories/new before opening a public PR. -->
 
 ## What changed and why?
 

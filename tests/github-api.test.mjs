@@ -3,13 +3,13 @@ import { test } from "node:test";
 import { getRepository, githubRequest } from "../src/github/api.js";
 
 test("gets public repository information from GitHub",async(context)=>{
-    const repository={full_name:"Arif-kemal/Leet2Git",private:false};
+    const repository={full_name:"Leet2Git-Community/Leet2Git",private:false};
     const fetchMock=context.mock.method(globalThis,"fetch",async()=>Response.json(repository));
 
-    assert.deepEqual(await getRepository("Arif-kemal","Leet2Git"),repository);
+    assert.deepEqual(await getRepository("Leet2Git-Community","Leet2Git"),repository);
     assert.equal(fetchMock.mock.callCount(),1);
     const [request]=fetchMock.mock.calls[0].arguments;
-    assert.equal(request.url,"https://api.github.com/repos/Arif-kemal/Leet2Git");
+    assert.equal(request.url,"https://api.github.com/repos/Leet2Git-Community/Leet2Git");
     assert.equal(request.method,"GET");
     assert.equal(request.headers.get("Accept"),"application/vnd.github+json");
     assert.equal(request.headers.get("X-GitHub-Api-Version"),"2026-03-10");
@@ -91,7 +91,7 @@ for(const status of [401,403,404,429,500]){
     test(`preserves HTTP ${status} on a failed repository lookup`,async(context)=>{
         context.mock.method(globalThis,"fetch",async()=>new Response("untrusted-error-detail",{status}));
 
-        await assert.rejects(getRepository("Arif-kemal","Leet2Git"),(error)=>{
+        await assert.rejects(getRepository("Leet2Git-Community","Leet2Git"),(error)=>{
             assert.equal(error.status,status);
             assert.match(error.message,new RegExp(`HTTP ${status}`));
             assert.doesNotMatch(error.message,/untrusted-error-detail/);
@@ -118,7 +118,7 @@ test("reports a network failure separately from an HTTP error",async(context)=>{
         throw new TypeError("untrusted-error-detail");
     });
 
-    await assert.rejects(getRepository("Arif-kemal","Leet2Git"),(error)=>{
+    await assert.rejects(getRepository("Leet2Git-Community","Leet2Git"),(error)=>{
         assert.equal(error.status,undefined);
         assert.match(error.message,/network/i);
         assert.doesNotMatch(error.message,/untrusted-error-detail/);

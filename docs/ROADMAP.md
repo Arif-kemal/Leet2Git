@@ -69,7 +69,7 @@ Persist automatic pause per account and repository. Allow a bounded **Sync now**
 - [ ] Deploy the reviewed sign-in Worker separately and verify the active version and both rate limits. Test sign-in from a shared network.
 - [ ] In **Workers & Pages**, record the account's **Requests today**. Under **leet2git-auth → Metrics**, check invocations, HTTP 429 and 5xx responses before and after sign-in and a sync with a valid session. Investigate repeated requests while idle. A rate-limited request can still count toward the [daily allowance](https://developers.cloudflare.com/workers/platform/limits/).
 - [ ] Verify a real GitHub commit from a fresh install. Try Accepted, Wrong Answer, folded code, the same submission twice, an offline retry and a repository switch. Check both the resulting files and the queue.
-- [ ] Invite a few testers through [Discussions](https://github.com/Arif-kemal/Leet2Git/discussions). Link the setup guide, bug form and [private reporting instructions](../SECURITY.md). Ask for feedback without private solutions or credentials.
+- [ ] Invite a few testers through [Discussions](https://github.com/Leet2Git-Community/Leet2Git/discussions). Link the setup guide, bug form and [private reporting instructions](../SECURITY.md). Ask for feedback without private solutions or credentials.
 
 ### Before public release
 

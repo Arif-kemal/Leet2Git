@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This report will be public.** If code went to the wrong repository or private data was exposed, [report it privately](https://github.com/Arif-kemal/Leet2Git/security/advisories/new).
+        **This report will be public.** If code went to the wrong repository or private data was exposed, [report it privately](https://github.com/Leet2Git-Community/Leet2Git/security/advisories/new).
         Leave out tokens, cookies, sign-in links, and private code. Check screenshots for personal details.
   - type: textarea
     id: steps

@@ -2,7 +2,7 @@
 
 ## Report a security issue privately
 
-If Leet2Git sends code to the wrong repository, exposes a token, or shares private data unexpectedly, please [open a private report on GitHub](https://github.com/Arif-kemal/Leet2Git/security/advisories/new). You can also open **Security and quality** and choose **Report a vulnerability**.
+If Leet2Git sends code to the wrong repository, exposes a token, or shares private data unexpectedly, please [open a private report on GitHub](https://github.com/Leet2Git-Community/Leet2Git/security/advisories/new). You can also open **Security and quality** and choose **Report a vulnerability**.
 
 If you're unsure whether something is a security issue, use the private form. Please keep the details out of public issues, discussions, and pull requests.
 

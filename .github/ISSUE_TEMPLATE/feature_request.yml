@@ -5,7 +5,7 @@ body:
     attributes:
       value: |
         **This suggestion will be public.** Use sample data and leave out private details.
-        For security concerns, [send a private report](https://github.com/Arif-kemal/Leet2Git/security/advisories/new).
+        For security concerns, [send a private report](https://github.com/Leet2Git-Community/Leet2Git/security/advisories/new).
   - type: textarea
     id: problem
     attributes:
