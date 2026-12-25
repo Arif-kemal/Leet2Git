@@ -62,5 +62,19 @@ Persist automatic pause per account and repository. Allow a bounded **Sync now**
 
 ## Release checklist
 
-- Remove the development sample fixtures, sample actions, and sample selector before packaging a production release. Keep publication recovery compatible with pending queue entries.
-- After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).
+### Before inviting beta testers
+
+- [ ] Build a clean ZIP with the manifest at the root. Remove the sample selector, actions and fixtures together with their imports. Load the ZIP contents in a fresh Chrome profile and check that the service worker starts. Keep recovery for pending queue entries.
+- [ ] Confirm the release extension ID, GitHub callback and Worker origin agree. Check that a second GitHub account can install the app for just one private test repository.
+- [ ] Deploy the reviewed sign-in Worker separately and verify the active version and both rate limits. Test sign-in from a shared network.
+- [ ] In **Workers & Pages**, record the account's **Requests today**. Under **leet2git-auth → Metrics**, check invocations, HTTP 429 and 5xx responses before and after sign-in and a sync with a valid session. Investigate repeated requests while idle. A rate-limited request can still count toward the [daily allowance](https://developers.cloudflare.com/workers/platform/limits/).
+- [ ] Verify a real GitHub commit from a fresh install. Try Accepted, Wrong Answer, folded code, the same submission twice, an offline retry and a repository switch. Check both the resulting files and the queue.
+- [ ] Invite a few testers through [Discussions](https://github.com/Arif-kemal/Leet2Git/discussions). Link the setup guide, bug form and [private reporting instructions](../SECURITY.md). Ask for feedback without private solutions or credentials.
+
+### Before public release
+
+- [ ] Check the [privacy policy](../PRIVACY.md) against the packaged version and the deployed Worker. Link it in the store dashboard and explain each permission and data use.
+- [ ] Confirm permission to distribute all artwork or replace it. Add a short manifest description, icons including 128 × 128, and screenshots of the release build with sample data.
+- [ ] Update the installation guide, list known limitations and provide reviewer test steps. Run the tests and repeat the first sync with the final package.
+
+After the first usable public release, introduce Leet2Git to GitHub through the [Developer Program integration contact form](https://github.com/contact?form%5Bsubject%5D=New+GitHub+Integration).
